@@ -622,7 +622,9 @@ async def test_egress_proof_requires_exact_release_and_observed_network_controls
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["verified", "wrong-nonce", "no-ingress-witness", "missing-denial", "redirect"])
+@pytest.mark.parametrize("case", [
+    "verified", "wrong-nonce", "no-ingress-witness", "missing-denial", "redirect", "pending-actor", "malformed-actor",
+])
 async def test_owned_egress_probe_challenges_scope_and_requires_api_witness(case) -> None:
     installation, worker = uuid4(), uuid4()
     now, origin, digest = datetime.now(UTC), "https://worker.example.test", "a" * 64
@@ -666,6 +668,10 @@ async def test_owned_egress_probe_challenges_scope_and_requires_api_witness(case
         assert body["control_key"] == "f" * 64
         if case == "redirect":
             return httpx.Response(307, headers={"location": "https://unrelated.example.test"})
+        if case in ("pending-actor", "malformed-actor"):
+            return httpx.Response(200, json={
+                "status": "pending", "instance": "e" * 64 if case == "pending-actor" else "untrusted content",
+            })
         return httpx.Response(200, json={
             "nonce": "stale" if case == "wrong-nonce" else body["nonce"], "worker_id": str(worker),
             "origin": origin,
@@ -673,6 +679,7 @@ async def test_owned_egress_probe_challenges_scope_and_requires_api_witness(case
         })
 
     proof = None
+    observe_actor = AsyncMock()
     async with httpx.AsyncClient(transport=httpx.MockTransport(probe), follow_redirects=True) as client:
         with (
             patch("src.services.worker_pool.cloudflare_containers_egress.open_credential", return_value=token),
@@ -682,12 +689,16 @@ async def test_owned_egress_probe_challenges_scope_and_requires_api_witness(case
         ):
             proof = await verify_container_egress(
                 db, client, installation_id=installation, revision=1, release_digest=digest,
-                origin=origin, probe_worker_id=worker,
+                origin=origin, probe_worker_id=worker, observe_actor=observe_actor,
             )
     if case == "verified":
         assert proof is not None and proof.observed_at == now and proof.provider_version == APP_VERSION
     else:
         assert proof is None
+    if case == "pending-actor":
+        observe_actor.assert_awaited_once_with("e" * 64)
+    else:
+        observe_actor.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -24,3 +24,15 @@ test('local fatal launch mounts the hook read-only and retains the exact image r
   assert.ok(launch.Env.includes('PYTHONPATH=' + faultDirectory + ':/app'));
   assert.deepEqual(launch.HostConfig.Mounts, [{Type: 'bind', Source: source, Target: faultDirectory, ReadOnly: true}]);
 });
+
+test('the exact hosted profile uses one CPU, 4 GiB, and the additional hosted capabilities', () => {
+  const mode = 'exact-hosted-conditions';
+  const launch = {Image: image, Env: [
+    'BIFROST_WORKER_RESOURCE_UID=fixture', 'REHEARSAL_GUEST_INIT_FAULT=' + mode,
+  ]};
+  assert.equal(mountFaultHook(launch, {mode, image, source}), true);
+  assert.equal(launch.HostConfig.NanoCpus, 1_000_000_000);
+  assert.equal(launch.HostConfig.Memory, 4 * 1024 ** 3);
+  assert.equal(launch.HostConfig.MemorySwap, launch.HostConfig.Memory);
+  assert.deepEqual(launch.HostConfig.CapAdd, ['NET_ADMIN', 'SYS_PTRACE', 'SYS_ADMIN', 'SYS_NICE', 'SYS_RESOURCE', 'SYS_TIME']);
+});

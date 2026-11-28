@@ -492,7 +492,9 @@ EXPECTED_CONTRACT_FINGERPRINT = (
     # Its schema describes nested startup facts and optional supervisor failure
     # details and distinguishes unreadable evidence from absent evidence.
     # The CLI prints that JSON without decoding the evidence. Fingerprint only.
-    "a6eb5a057e10f9e2d5020721dc852b45539c10dcd9118ab7e16fca3eb39d43fe"
+    # Exact-provider actor observations and the startup cause class add
+    # optional qualification evidence fields with no new CLI parsing.
+    "1e1c70b85d05b2b04fc1999607b4ac0ac750653c59712578c57db3b71eade401"
 )
 
 

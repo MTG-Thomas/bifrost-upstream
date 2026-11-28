@@ -333,7 +333,7 @@ def test_failed_supervisor_drop_proves_unprivileged_identity(monkeypatch, kept_c
     monkeypatch.setattr(guest, "_set_capability_masks", scrub)
     zero = dict.fromkeys(("CapEff", "CapPrm", "CapInh", "CapAmb"), "0")
     monkeypatch.setattr(guest, "proc_status", Mock(side_effect=[
-        {**zero, "CapPrm": "20" if kept_caps else "0"}, {**zero, "NoNewPrivs": nnp},
+        {**zero, "CapPrm": "20" if kept_caps else "0", "NoNewPrivs": nnp}, {**zero, "NoNewPrivs": nnp},
     ]))
     if nnp == "0":
         with pytest.raises(SupervisorPrivilegeError, match="supervisor-identity"):

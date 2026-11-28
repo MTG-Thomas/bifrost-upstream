@@ -17564,6 +17564,28 @@ export interface components {
             /** Affected Run Ids */
             affected_run_ids: string[];
         };
+        /** ContainerActorObservation */
+        ContainerActorObservation: {
+            /** First Observed At */
+            first_observed_at: string;
+            /** Last Observed At */
+            last_observed_at: string;
+            /** Get Count */
+            get_count: number;
+            /**
+             * Last Result
+             * @enum {string}
+             */
+            last_result: "present" | "missing" | "unavailable" | "mismatch";
+            /** State */
+            state: ("provisioning" | "running" | "stopping" | "unhealthy" | "unknown" | "failed" | "stopped" | "inactive") | null;
+            /** Started At */
+            started_at: string | null;
+            /** Stopped At */
+            stopped_at: string | null;
+            /** Exit Code */
+            exit_code: number | null;
+        };
         /**
          * ContainerQualificationEvidence
          * @description Signed diagnostics and terminal placement observations, present as recorded.
@@ -17587,6 +17609,8 @@ export interface components {
             errno_class?: string;
             /** Capability Bit */
             capability_bit?: number;
+            /** Cause Class */
+            cause_class?: string;
             startup_facts?: components["schemas"]["ContainerStartupEvidence"];
             /** Close Code */
             close_code?: number;
@@ -17598,6 +17622,7 @@ export interface components {
             provider_terminal_state?: string;
             /** Provider Exit Code */
             provider_exit_code?: number;
+            provider_observation?: components["schemas"]["ContainerActorObservation"];
         };
         /** ContainerStartupEvidence */
         ContainerStartupEvidence: {
