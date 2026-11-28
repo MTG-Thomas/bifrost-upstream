@@ -2,20 +2,30 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The exact rc07 release candidate is `03ee50c277546ad43f43f667034e504117394be1`
-on local branch `t3/cloudflare-release-rc07`. It clears inherited Linux
-capabilities before spawning the workflow guest and reports supervisor
-privilege failures as signed qualification evidence.
-Capacity and SDK protocols are unchanged. No database migration is required.
-See [Container guest capabilities](RC07-CAPABILITIES.md).
-The approved release body remains byte-identical to rc06. Push the pinned candidate to
-`trial/cloudflare-containers-20261124` on `personal`
-(`MTG-Thomas/bifrost-upstream`). Keep the fork's `main` unchanged. The tag
-pins the commit before this documentation receipt. Its copy of this file
-therefore names the earlier candidate `021ea1b3f`. Use this receipt for the
-exact tag target and commands.
+The rc08 candidate is `7786416b9c9f9158595a97ca807862b645d73f84`
+on local branch `t3/cloudflare-release-rc08`, for tag
+`v2.0.0-rc.2026112802`. It adds pre-hello startup classification and retains
+exact-actor provider observations through retirement and Disconnect.
+Capacity and SDK protocol versions are unchanged. No migration is required.
+See [Container startup before hello](RC08-PRE-HELLO.md) for the exit codes
+and the limits of the local reproduction.
 
-## Current Candidate Verification
+The approved release body is byte-identical (blob `e4d7f006`). The tag pins
+the tested commit before this documentation receipt. The candidate's copy
+of this file still names the published rc07 commit. Use this receipt for
+the exact tag target and commands.
+
+## RC08 Verification
+
+The published rc07 Linux image reached READY locally with the hosted
+capability mask, a one-CPU quota, and a 4 GiB memory limit. A second run
+with reduced open-file and core limits also reached READY. These checks
+did not reproduce the hosted failure. The focused rc08 selection passed
+414 tests, including the DTO and CLI contract checks. The remaining
+CT128 runs are tracked in `/tmp/bifrost-rc08-7786416b9-suite-control`
+on the Proxmox host. The candidate is held for that verification.
+
+## RC07 Verification
 
 On November 28, the single monitored `./test.sh e2e` run on `03ee50c27`
 passed 3,022 tests with 40 skips (12:03:22–13:20:55 UTC). Proxmox's last
@@ -194,19 +204,20 @@ assertions and timeouts.
   optional packaging. The workflow uses the fork's `GITHUB_TOKEN`.
 - The fork published rc05 from `567e14263fbd204edcc5cb783e975697bb050adf`.
   The fork then published rc06 from `57eb89041479db9d62e900ebaa1803dee2f0e5b0`.
-  Hosted attempt 7 identified an inheritable capability mask carried across
-  the guest UID transition. The proposed tag is **`v2.0.0-rc.2026112801`**. Check both
+  The fork published rc07 from `03ee50c27`. Hosted attempt 8 reached no
+  control connection or hello, and the actor response did not survive.
+  The proposed tag is **`v2.0.0-rc.2026112802`**. Check both
   remotes for that exact tag and confirm the fork trial branch at the approval
   gate. The ten-digit suffix reserves it for fork trials and keeps the
   prerelease off `:latest`.
 - CI strips the leading `v` and sets both the API version and
-  `workers.release_version` to `2.0.0-rc.2026112801`. The version exceeds
+  `workers.release_version` to `2.0.0-rc.2026112802`. The version exceeds
   the CLI floor of `1.4.3`, and the API reconstructs the exact tag from the
   packaged Workers version. The CLI tarball uses PEP 440 metadata
-  `2.0.0rc2026112801`. The signer identity would be
-  `https://github.com/MTG-Thomas/bifrost-upstream/.github/workflows/ci.yml@refs/tags/v2.0.0-rc.2026112801`.
+  `2.0.0rc2026112802`. The signer identity would be
+  `https://github.com/MTG-Thomas/bifrost-upstream/.github/workflows/ci.yml@refs/tags/v2.0.0-rc.2026112802`.
 - The three plugin manifests match the prerelease version. The tag workflow
-  selects `product-updates/release-bodies/v2.0.0-rc.2026112801.md` by exact
+  selects `product-updates/release-bodies/v2.0.0-rc.2026112802.md` by exact
   filename. The earlier approved candidate bodies are retained.
   The general `scripts/release-check.sh` preflight requires a separately
   rendered Product Updates body with reviewed inventory metadata. The fork
@@ -222,10 +233,10 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026112801 03ee50c277546ad43f43f667034e504117394be1 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026112801^{commit}')" = 03ee50c277546ad43f43f667034e504117394be1 || exit 1
-git -c push.followTags=false push personal 03ee50c277546ad43f43f667034e504117394be1:refs/heads/trial/cloudflare-containers-20261124
-git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112801:refs/tags/v2.0.0-rc.2026112801
+git tag -a v2.0.0-rc.2026112802 7786416b9c9f9158595a97ca807862b645d73f84 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026112802^{commit}')" = 7786416b9c9f9158595a97ca807862b645d73f84 || exit 1
+git -c push.followTags=false push personal 7786416b9c9f9158595a97ca807862b645d73f84:refs/heads/trial/cloudflare-containers-20261124
+git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112802:refs/tags/v2.0.0-rc.2026112802
 ```
 
 The tag runs the full CI test suite on the fork's GitHub Actions before
@@ -324,7 +335,7 @@ the runner config stay private. Set the config mode to `0600`.
 }
 ```
 
-After rc07 is published and approved for the trial, pin the Compose project
+After rc08 is published and approved for the trial, pin the Compose project
 to its published API and client digests and verify the signed Linux digest.
 From that project directory, call the runner from the separate candidate
 checkout using the approved private config.
