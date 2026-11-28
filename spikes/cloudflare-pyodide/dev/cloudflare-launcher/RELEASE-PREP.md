@@ -2,19 +2,67 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The exact rc07 release candidate is `021ea1b3f9c5011bc00a165bd1f6b4de949c238e`
-on local branch `t3/cloudflare-release-rc07`. It fixes managed guest startup
-and clears inherited Linux capabilities before spawning the workflow guest.
+The exact rc07 release candidate is `03ee50c277546ad43f43f667034e504117394be1`
+on local branch `t3/cloudflare-release-rc07`. It clears inherited Linux
+capabilities before spawning the workflow guest and reports supervisor
+privilege failures as signed qualification evidence.
 Capacity and SDK protocols are unchanged. No database migration is required.
 See [Container guest capabilities](RC07-CAPABILITIES.md).
 The approved release body remains byte-identical to rc06. Push the pinned candidate to
 `trial/cloudflare-containers-20261124` on `personal`
 (`MTG-Thomas/bifrost-upstream`). Keep the fork's `main` unchanged. The tag
 pins the commit before this documentation receipt. Its copy of this file
-therefore names the earlier candidate `25cfa4549`. Use this receipt for the
+therefore names the earlier candidate `021ea1b3f`. Use this receipt for the
 exact tag target and commands.
 
-## CT128 Verification Hold
+## Current Candidate Verification
+
+On November 28, the single monitored `./test.sh e2e` run on `03ee50c27`
+passed 3,022 tests with 40 skips (12:03:22–13:20:55 UTC). Proxmox's last
+backup ended at 10:52:16 UTC. CT128 was idle at launch with 9,092 MiB
+available. Across 151 samples at 30-second intervals, CT128's minimum was
+5,062 MiB available and Proxmox's was 17,501 MiB. The nested Docker worker
+reported at least 17,908,448 kB available in 149 samples, above the
+9,832,887 kB fork-pressure cutoff for its reported memory total.
+
+The candidate passed API quality and the 182-test selection covering the
+guest, launcher, DTO parity, and CLI contract fingerprint. The platform
+selection `./test.sh tests/e2e/platform -k "cloudflare or worker_pool or remote"`
+passed all 392 selected tests. The new Capacity response fields are optional,
+and the CLI emits the evidence as JSON, so only the fingerprint changed.
+`./test.sh unit` passed 14,834 tests and 148 subtests. The 27 runner tests,
+26 Node tests, and 14 direct Docker startup checks passed.
+Client `npm run tsc` and `npm run lint` passed with the test-fixture mounts
+used by Compose. The first standalone TypeScript command omitted those
+mounts and could not resolve two test imports. The corrected run used the
+same candidate source. ESLint reported 0 errors and 3,974 warnings, within
+the existing 3,983-warning gate.
+
+All 16 local `--containers-hosted-shape` rehearsals passed, with 17 closing
+inventory receipts showing no foreign drift or trial leftovers. The
+hosted-capability rehearsal reached READY with all five child masks at zero.
+The real seccomp filters denied bounding bit 0 on the first drop and bit 1
+after bit 0 succeeded. Each run recorded the signed `guest-init` fatal with
+`bounding-drop`, `EPERM`, and the denied bit before Disconnect, with no
+workflow handlers advertised. The API reported the canary as unverified,
+the provider reported exit 1, and Disconnect verified absence.
+
+Both earlier static workflow timeouts and all five previously open cases
+passed with their existing assertions and deadlines:
+
+- `test_publish_success_deduplication_and_requester_visibility`
+- `test_bundle_failure_is_persisted_and_does_not_publish`
+- `test_multiple_publishes`
+- `test_package_available_after_installation`
+- `test_remote_reconnect_keeps_one_side_effect_and_delivers_a_large_result`
+
+The full transcript and JUnit report are on CT128 at
+`/tmp/bifrost-rc07-03ee50c27-full.log` and
+`/tmp/bifrost-rc07-03ee50c27-full-artifacts/test-results.xml`.
+The 30-second memory series is on the Proxmox host at
+`/tmp/bifrost-rc07-03ee50c27-full.memory`.
+
+## Earlier CT128 Verification
 
 The local Container startup comparison reproduced rc06’s failure with
 PID 1’s inheritable mask equal to its nonzero Docker bounding mask. Rc07
@@ -27,7 +75,7 @@ focused API and contract selection passed 185 tests. The full unit run
 passed 14,813 tests and 148 subtests. API quality, 27 runner tests, and 26
 Node tests passed.
 
-The original full backend E2E run on this candidate
+The original full backend E2E run on `021ea1b3f`
 recorded 2,446 passes, 35 skips, two failures, and 19 setup errors before
 pytest timed out in the service-owner takeover test. PostgreSQL had reported
 a backend `SIGPIPE` and a crash recovery at 03:41:35 UTC. The final timeout
@@ -77,7 +125,7 @@ JUnit result. Use the test transcript for these partial counts.
 The four additional failures were `test_publish_success_deduplication_and_requester_visibility`,
 `test_bundle_failure_is_persisted_and_does_not_publish`, `test_multiple_publishes`,
 and `test_package_available_after_installation`. The hard abort prevented a
-final pytest traceback report for those failures, so their causes remain open.
+final pytest traceback report that could identify each original cause.
 
 The rerun started with 9,147 MiB available in CT128 and 12,355 MiB on the
 Proxmox host. The 30-second samples reached minimums of 5,402 MiB and 7,680
@@ -119,11 +167,6 @@ assertions and timeouts.
 | Impersonation | 23.3 s | Logout hit the 30 s test deadline | 20.9 s |
 | Realtime policy | 2.8 s | Fixture setup hit the 30 s hook deadline | 2.8 s |
 | Solution reactivation | 10.3 s | Activation remained `running` at the 30 s deadline | 11.9 s |
-
-The backend gate still requires a complete run under sustained host headroom
-outside the backup window. The two full attempts had hard timeouts during
-service tests and produced partial backend counts. This evidence does not
-clear the remaining app publish or package installation failures.
 
 ## Fork, workflow and tag
 
@@ -179,9 +222,9 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026112801 021ea1b3f9c5011bc00a165bd1f6b4de949c238e -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026112801^{commit}')" = 021ea1b3f9c5011bc00a165bd1f6b4de949c238e || exit 1
-git -c push.followTags=false push personal 021ea1b3f9c5011bc00a165bd1f6b4de949c238e:refs/heads/trial/cloudflare-containers-20261124
+git tag -a v2.0.0-rc.2026112801 03ee50c277546ad43f43f667034e504117394be1 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026112801^{commit}')" = 03ee50c277546ad43f43f667034e504117394be1 || exit 1
+git -c push.followTags=false push personal 03ee50c277546ad43f43f667034e504117394be1:refs/heads/trial/cloudflare-containers-20261124
 git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112801:refs/tags/v2.0.0-rc.2026112801
 ```
 
