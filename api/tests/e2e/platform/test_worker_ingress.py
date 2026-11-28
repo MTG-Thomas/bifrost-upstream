@@ -136,7 +136,8 @@ async def test_worker_ingress_over_tls(
                 ) as ws:
                     await ws.send(json.dumps({
                         "event": "hello", "hello": sign_hello(get_settings().secret_key, hello).to_dict(),
-                        "sample": {"current": 1, "limit": 1024**3}, "requirements": {}, "handlers": [],
+                        "sample": {"current": 1, "limit": 1024**3}, "requirements": {},
+                        "handlers": [["workflow.execute", 1]],
                     }))
                     welcome = json.loads(await asyncio.wait_for(ws.recv(), 5))
                 assert welcome["event"] == "welcome"
