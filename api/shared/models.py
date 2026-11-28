@@ -156,6 +156,23 @@ class ContainerStartupEvidence(TypedDict):
     child: NotRequired[ContainerStartupFacts]
 
 
+ContainerActorState = Literal[
+    "provisioning", "running", "stopping", "unhealthy", "unknown", "failed", "stopped", "inactive",
+]
+ContainerActorReadResult = Literal["present", "missing", "unavailable", "mismatch"]
+
+
+class ContainerActorObservation(TypedDict):
+    first_observed_at: str
+    last_observed_at: str
+    get_count: int
+    last_result: ContainerActorReadResult
+    state: ContainerActorState | None
+    started_at: str | None
+    stopped_at: str | None
+    exit_code: int | None
+
+
 class ContainerQualificationEvidence(TypedDict, total=False):
     """Signed diagnostics and terminal placement observations, present as recorded."""
 
@@ -168,12 +185,14 @@ class ContainerQualificationEvidence(TypedDict, total=False):
     child_returncode: int | None
     errno_class: str
     capability_bit: int
+    cause_class: str
     startup_facts: ContainerStartupEvidence
     close_code: int
     close_category: str
     close_generation: int
     provider_terminal_state: str
     provider_exit_code: int
+    provider_observation: ContainerActorObservation
 
 
 class CloudflareDeploymentEvidence(BaseModel):

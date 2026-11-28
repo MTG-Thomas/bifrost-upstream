@@ -316,9 +316,70 @@ def test_guest_does_not_initialize_without_supervisor_start_grant(monkeypatch) -
     initialize.assert_not_called()
 
 
+@pytest.mark.parametrize("kept_caps", [False, True])
+@pytest.mark.parametrize("nnp", ["0", "1"])
+def test_failed_supervisor_drop_proves_unprivileged_identity(monkeypatch, kept_caps, nnp) -> None:
+    guest = container_guest
+    uid = (1000,) * 3
+    prctl, scrub = Mock(), Mock()
+    monkeypatch.setattr(guest.os, "getpid", lambda: 1)
+    monkeypatch.setattr(guest.os, "getgroups", Mock(side_effect=[[0], []]))
+    monkeypatch.setattr(guest.os, "getresgid", Mock(side_effect=[(0, 0, 0), uid]))
+    monkeypatch.setattr(guest.os, "getresuid", Mock(side_effect=[(0, 0, 0), uid]))
+    for syscall in ("setgroups", "setgid", "setuid"):
+        monkeypatch.setattr(guest.os, syscall, Mock())
+    monkeypatch.setattr(guest, "_require_single_threaded_init", Mock())
+    monkeypatch.setattr(guest, "_prctl", prctl)
+    monkeypatch.setattr(guest, "_set_capability_masks", scrub)
+    zero = dict.fromkeys(("CapEff", "CapPrm", "CapInh", "CapAmb"), "0")
+    monkeypatch.setattr(guest, "proc_status", Mock(side_effect=[
+        {**zero, "CapPrm": "20" if kept_caps else "0"}, {**zero, "NoNewPrivs": nnp},
+    ]))
+    if nnp == "0":
+        with pytest.raises(SupervisorPrivilegeError, match="supervisor-identity"):
+            guest.drop_failed_supervisor_privileges()
+    else:
+        guest.drop_failed_supervisor_privileges()
+    prctl.assert_called_once_with(guest.PR_SET_NO_NEW_PRIVS, 1)
+    assert scrub.call_count == int(kept_caps)
+    guest.os.setgroups.assert_called_once_with([])
+    guest.os.setuid.assert_called_once_with(1000)
+    guest.os.setgid.assert_called_once_with(1000)
+
+
+def test_post_spawn_failure_reaps_the_ungranted_guest(monkeypatch) -> None:
+    guest = container_guest
+    monkeypatch.setattr(guest.os, "getpid", lambda: 1)
+    monkeypatch.setattr(guest.os, "getuid", lambda: 0)
+    monkeypatch.setattr(guest, "_prepare_guest_capabilities", Mock())
+    monkeypatch.setattr(guest, "_drop_supervisor_privileges", Mock(
+        side_effect=SupervisorPrivilegeError("keepcaps-enable", errno.EPERM),
+    ))
+    process = Mock()
+
+    def spawn(*_args, pass_fds, **_kwargs):
+        work_read = os.dup(pass_fds[1])
+
+        def reap(*, timeout):
+            assert timeout == guest.FORCED_STOP_SECONDS
+            try:
+                assert os.read(work_read, 1) == b""
+            finally:
+                os.close(work_read)
+            return 1
+
+        process.wait.side_effect = reap
+        return process
+
+    monkeypatch.setattr(guest.subprocess, "Popen", spawn)
+    with pytest.raises(SupervisorPrivilegeError, match="keepcaps-enable"):
+        guest.ContainerGuest.start_image("https://ingress.example.test")
+    process.wait.assert_called_once()
+
+
 @pytest.mark.parametrize(("field", "bad_value"), [
     ("capability_bit", -1), ("capability_bit", 64), ("capability_bit", True),
-    ("errno_class", "injected untrusted text"), ("reason", "arbitrary"), ("stage", "ready"),
+    ("errno_class", "injected untrusted text"), ("cause_class", "unknown"), ("reason", "arbitrary"), ("stage", "ready"),
 ])
 def test_supervisor_diagnostic_rejects_unbounded_fields(field, bad_value) -> None:
     payload = guest_diagnostic_payload("guest-init", SupervisorPrivilegeError("bounding-drop", errno.EPERM, bit=5))

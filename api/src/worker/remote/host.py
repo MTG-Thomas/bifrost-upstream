@@ -2108,6 +2108,10 @@ class RemoteControlHost:
                 raise AuthenticationError("Fast Path workers must support workflow.execute version 2")
             credential_protocol = hello_credential_protocol(initial)
             diagnostic_only = hello.container_release is not None and initial.get("handlers") == []
+            if initial.get("handlers") == [] and not diagnostic_only:
+                raise ProtocolError("Empty handler advertisements require a signed managed Container release")
+            if diagnostic_only:
+                capacity_canary = False
             if hello.container_release is not None and (
                 credential_protocol != CLOUDFLARE_CREDENTIAL_PROTOCOL
                 or (not diagnostic_only and initial.get("handlers") != [list(CLOUDFLARE_WORKFLOW_HANDLER)])
@@ -2428,7 +2432,7 @@ async def _write_guest_socket_evidence(
                 fatal_stage=diagnostic["stage"], fatal_generation=lease.session_generation,
                 exception_class=diagnostic["exception_class"], reason=diagnostic["reason"],
             )
-            for field in ("child_returncode", "errno_class", "capability_bit"):
+            for field in ("child_returncode", "errno_class", "capability_bit", "cause_class"):
                 if field in diagnostic:
                     evidence[field] = diagnostic[field]
     if evidence != previous:

@@ -154,7 +154,7 @@ export default {
                 case "/v1/egress-probe": {
                     const started = await actor().start(pin, controlKey, nonce);
                     if (started.status !== "pending" && started.status !== "observed") return Response.json(started);
-                    if (!await registry().meteredEgress(uid, instance)) return Response.json(started);
+                    if (!await registry().meteredEgress(uid, instance)) return Response.json({...started, instance});
                     return Response.json({
                         nonce, worker_id: pin.worker, origin: env.CONTAINERS_ORIGIN,
                         revision: Number(env.CONTAINERS_REVISION), release_digest: env.CONTAINERS_RELEASE,

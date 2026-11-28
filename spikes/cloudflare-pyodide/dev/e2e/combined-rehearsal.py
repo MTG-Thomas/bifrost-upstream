@@ -1492,6 +1492,7 @@ class HostedContainers(ContainerRehearsal):
             "generation", "stage", "fatal_generation", "fatal_stage", "exception_class", "reason",
             "close_generation", "close_code", "close_category", "provider_terminal_state", "provider_exit_code",
             "startup_facts", "child_returncode", "errno_class", "capability_bit",
+            "cause_class", "provider_observation",
         )
         evidence("hosted-shaped-enable-failed", {
             "code": result.get("code") or (state.get("error") or {}).get("code"),
@@ -1871,7 +1872,7 @@ def exercise_image_preparation_failure(fixture, trial):
 GUEST_INIT_FAULTS = (
     "identity", "prctl", "capabilities", "ca-unreadable", "scratch-unwritable",
     "runtime-import", "settings", "hook", "ready-exit", "ready-signal",
-    "supervisor-seccomp", "supervisor-seccomp-partial",
+    "supervisor-seccomp", "supervisor-seccomp-partial", "pre-hello-pipe",
 )
 
 
@@ -1894,9 +1895,13 @@ def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None):
         assert result["generation"] == result["fatal_generation"] == result["close_generation"] == (2 if reconnect else 1)
         assert result["stage"] == result["fatal_stage"] == ("guest-init" if init_fault else "requirements")
         supervisor_fault = init_fault in ("supervisor-seccomp", "supervisor-seccomp-partial")
-        if supervisor_fault:
+        pre_hello = supervisor_fault or init_fault == "pre-hello-pipe"
+        if pre_hello:
             assert result["exception_class"] == "SupervisorPrivilegeError"
-            assert (result["reason"], result["errno_class"]) == ("bounding-drop", "EPERM")
+            expected = ("bounding-drop", "EPERM", "PermissionError") if supervisor_fault else (
+                "guest-pipes", "none", "RuntimeError",
+            )
+            assert (result["reason"], result["errno_class"], result["cause_class"]) == expected
             assert "startup_facts" not in result and "child_returncode" not in result
             assert trial.sql(f"""SELECT w.supported_handlers FROM execution_workers w
                 JOIN cloudflare_worker_reservations r ON r.worker_id=w.id WHERE r.canary_job_id='{job}'""") == []
@@ -1923,7 +1928,12 @@ def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None):
         else:
             assert result["exception_class"] == "RuntimeError" and result["reason"] == "runtime"
         assert (result["close_code"], result["close_category"]) == (1011, "internal")
-        assert (result["provider_terminal_state"], result["provider_exit_code"]) == ("failed", 1)
+        expected_exit = 37 if supervisor_fault else 50 if pre_hello else 1
+        assert (result["provider_terminal_state"], result["provider_exit_code"]) == ("failed", expected_exit)
+        placement = result["provider_observation"]
+        assert placement["get_count"] >= 1 and placement["state"] == "failed"
+        assert placement["started_at"] is not None and placement["stopped_at"] is not None
+        assert placement["exit_code"] == expected_exit
         status = trial.send("/api/capacity/cloudflare", method="GET")
         assert status["deployment"]["container_qualification"] == result
         assert not status["installation"]["admission_open"]
@@ -1971,13 +1981,17 @@ def main():
                         help="Locally exercise a classified child startup failure and Disconnect")
     exercises.add_argument("--exercise-hosted-capabilities", action="store_true",
                         help="Start Docker PID 1 with inheritable capabilities equal to its bounding set")
+    exercises.add_argument("--exercise-exact-hosted-conditions", action="store_true",
+                        help="Locally rehearse the hosted capability masks, 1 CPU, and 4 GiB of memory")
     args = parser.parse_args()
+    capability_mode = ("exact-hosted-conditions" if args.exercise_exact_hosted_conditions else
+                       "hosted-capabilities" if args.exercise_hosted_capabilities else None)
     if args.hosted_containers_config and not args.containers_hosted_shape:
         parser.error("--hosted-containers-config requires --containers-hosted-shape")
     if args.exercise_image_preparation_failure and (not args.containers_hosted_shape or args.hosted_containers_config):
         parser.error("--exercise-image-preparation-failure requires the local hosted-shaped fixture")
     guest_fatal = args.exercise_guest_fatal or args.exercise_guest_fatal_after_reconnect or bool(args.exercise_guest_init_fault)
-    if (guest_fatal or args.exercise_hosted_capabilities) and (
+    if (guest_fatal or capability_mode) and (
         not args.containers_hosted_shape or args.hosted_containers_config
     ):
         parser.error("Guest startup exercises require the local hosted-shaped fixture")
@@ -2010,8 +2024,8 @@ def main():
                 return
             if args.exercise_image_preparation_failure:
                 exercise_image_preparation_failure(fixture, trial)
-            if args.exercise_hosted_capabilities:
-                fixture.provider("/local/guest-fatal-mode", "POST", {"mode": "hosted-capabilities"})
+            if capability_mode:
+                fixture.provider("/local/guest-fatal-mode", "POST", {"mode": capability_mode})
             if fixture.cfg.get("foreignInventory"):
                 plan = trial.plan_activation()
                 fixture.provider("/local/foreign-inventory", "POST", {
@@ -2029,11 +2043,11 @@ def main():
                     raise AssertionError("The trial accepted an occupied script name")
                 finally:
                     fixture.provider("/local/trial-script-collision", "DELETE", collision)
-                trial.run(plan, verify_guest_capabilities=args.exercise_hosted_capabilities)
+                trial.run(plan, verify_guest_capabilities=bool(capability_mode))
             else:
-                trial.run(verify_guest_capabilities=args.exercise_hosted_capabilities)
-            if args.exercise_hosted_capabilities:
-                events = [row for row in fixture.provider("/local/evidence") if row["kind"] == "hosted-capabilities"]
+                trial.run(verify_guest_capabilities=bool(capability_mode))
+            if capability_mode:
+                events = [row for row in fixture.provider("/local/evidence") if row["kind"] == capability_mode]
                 assert len(events) == 3 and all(row["hook_loaded_from_read_only_mount"] for row in events)
                 evidence("hosted-capabilities-injected", {"placements": len(events)})
             if fixture.cfg["workerNamespaceLagMs"]:

@@ -10,7 +10,7 @@ import {BlockList, createConnection, isIPv4} from 'node:net';
 import {dirname, join} from 'node:path';
 import {buffer} from 'node:stream/consumers';
 import {fileURLToPath} from 'node:url';
-import {faultDirectory, faultMarker, guestInitFaults, hostedCapabilityMarker, hostedCapabilityMode, listenFaultDocker}
+import {faultDirectory, faultMarker, guestInitFaults, hostedCapabilityMarker, hostedCapabilityModes, listenFaultDocker}
   from './local-guest-fault.mjs';
 import {relayHeaders} from './relay-http.mjs';
 import {useOfflineWorkerd, verifyOfflinePyodide} from './offline-pyodide.mjs';
@@ -170,7 +170,7 @@ function containerRuntime(item) {
                     }
                     native.start({...options, image: native.images["bifrost-linux"],
                         env: {...options.env, ...${JSON.stringify(item.guestFatalMode === 'off' ? {}
-                          : guestInitFaults.includes(item.guestFatalMode) || item.guestFatalMode === hostedCapabilityMode
+                          : guestInitFaults.includes(item.guestFatalMode) || hostedCapabilityModes.includes(item.guestFatalMode)
                             ? {REHEARSAL_GUEST_INIT_FAULT: item.guestFatalMode} : {
                             REHEARSAL_FAIL_GUEST_AFTER_HELLO: item.guestFatalMode === 'reconnect' ? '2' : '1',
                         })}}});
@@ -259,7 +259,7 @@ function placementInventory(application) {
       if (!guest.State.Running && Date.parse(guest.State.FinishedAt) > 0) {
         record.stoppedAt ??= guest.State.FinishedAt;
         record.exitCode ??= guest.State.ExitCode;
-        if (guestFatalMode !== 'off' && guestFatalMode !== hostedCapabilityMode && record.exitCode && !record.faultEvidence) {
+        if (guestFatalMode !== 'off' && !hostedCapabilityModes.includes(guestFatalMode) && record.exitCode && !record.faultEvidence) {
           witnessGuestHook(guest, 'guest-fault-image');
           record.faultEvidence = true;
         }
@@ -336,14 +336,14 @@ function upgrade(req, socket, head) {
           worker.pause();
           try {
             await fenceRawTcp(identity);
-            if (guestFatalMode === hostedCapabilityMode && !hostedCapabilityHellos.has(identity)) {
+            if (hostedCapabilityModes.includes(guestFatalMode) && !hostedCapabilityHellos.has(identity)) {
               // Successful instances can disappear before the next placement
               // inventory. Witness the init hook while hello proves it is live.
               const matched = nativePlacements().filter(({Config, Image, State}) => State.Running
                 && Image === config.containers.imageId
                 && Config.Env.includes('BIFROST_WORKER_INCARNATION_ID=' + identity));
               assert.equal(matched.length, 1);
-              witnessGuestHook(matched[0], hostedCapabilityMode, hostedCapabilityMarker);
+              witnessGuestHook(matched[0], guestFatalMode, hostedCapabilityMarker);
               hostedCapabilityHellos.add(identity);
             }
           } catch (error) {
@@ -535,7 +535,7 @@ async function provider(req, res) {
   if (config.containers) {
     if (path === '/local/guest-fatal-mode' && method === 'POST') {
       const {mode} = await json();
-      assert.ok(['off', 'fatal', 'reconnect', hostedCapabilityMode, ...guestInitFaults].includes(mode));
+      assert.ok(['off', 'fatal', 'reconnect', ...hostedCapabilityModes, ...guestInitFaults].includes(mode));
       if (mode !== 'off' && faultDocker === null) {
         faultDocker = await listenFaultDocker(join(dirname(config.ready), 'fault-docker.sock'),
           () => ({mode: guestFatalMode, image: config.containers.image, source: faultSource}));

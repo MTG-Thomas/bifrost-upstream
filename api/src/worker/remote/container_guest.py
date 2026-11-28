@@ -10,11 +10,10 @@ import os
 import signal
 import subprocess
 import sys
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, suppress
 from multiprocessing.connection import Connection
 from pathlib import Path
 from time import monotonic
-from typing import Iterator
 
 from src.services.execution.container_result import ContainerResultReader, ContainerResultWriter
 from src.services.execution.template_process import (
@@ -33,9 +32,9 @@ from src.worker.remote.guest_init import (
     GuestInitError,
     GuestInitPhase,
     SupervisorPrivilegeError,
-    SupervisorPrivilegeStep,
     collect_guest_facts,
     proc_status,
+    startup_step,
     valid_guest_facts,
 )
 
@@ -63,16 +62,8 @@ def _prctl(option: int, value: int) -> None:
         raise OSError(ctypes.get_errno(), "Container prctl failed")
 
 
-@contextmanager
-def _privilege_step(step: SupervisorPrivilegeStep, *, bit: int | None = None) -> Iterator[None]:
-    try:
-        yield
-    except OSError as exc:
-        raise SupervisorPrivilegeError(step, exc.errno, bit=bit) from None
-
-
 def _require_single_threaded_init() -> None:
-    with _privilege_step("single-thread"):
+    with startup_step("single-thread"):
         if len(list(Path("/proc/self/task").iterdir())) != 1:
             raise SupervisorPrivilegeError("single-thread")
 
@@ -87,7 +78,7 @@ def _prepare_guest_capabilities() -> None:
     _require_single_threaded_init()
     header = _CapabilityHeader(CAPS_V3, 0)
     masks = (_CapabilitySet * 2)()
-    with _privilege_step("capget"):
+    with startup_step("capget"):
         if ctypes.CDLL(None, use_errno=True).capget(ctypes.byref(header), ctypes.byref(masks)) != 0:
             raise OSError(ctypes.get_errno(), "Container capget failed")
     # The UID transition leaves inheritable capabilities intact. Dropping the
@@ -97,37 +88,34 @@ def _prepare_guest_capabilities() -> None:
     # https://man7.org/linux/man-pages/man7/capabilities.7.html
     for mask in masks:
         mask.inheritable = 0
-    with _privilege_step("inheritable-clear"):
+    with startup_step("inheritable-clear"):
         _set_capability_masks(masks)
-    with _privilege_step("bounding-read"):
-        try:
-            bounding = int(proc_status()["CapBnd"], 16)
-        except (KeyError, ValueError):
-            raise SupervisorPrivilegeError("bounding-read") from None
+    with startup_step("bounding-read"):
+        bounding = int(proc_status()["CapBnd"], 16)
         if not 0 <= bounding < 2**64:
             raise SupervisorPrivilegeError("bounding-read")
     for capability in range(bounding.bit_length()):
         if bounding & (1 << capability):
-            with _privilege_step("bounding-drop", bit=capability):
+            with startup_step("bounding-drop", bit=capability):
                 _prctl(PR_CAPBSET_DROP, capability)
-    with _privilege_step("no-new-privs"):
+    with startup_step("no-new-privs"):
         _prctl(PR_SET_NO_NEW_PRIVS, 1)
 
 
 def _drop_supervisor_privileges() -> None:
     _require_single_threaded_init()
-    with _privilege_step("keepcaps-enable"):
+    with startup_step("keepcaps-enable"):
         _prctl(PR_SET_KEEPCAPS, 1)
-    with _privilege_step("setgroups"):
+    with startup_step("setgroups"):
         os.setgroups([])
-    with _privilege_step("setresgid"):
+    with startup_step("setresgid"):
         os.setresgid(SUPERVISOR_UID, SUPERVISOR_UID, SUPERVISOR_UID)
-    with _privilege_step("setresuid"):
+    with startup_step("setresuid"):
         os.setresuid(SUPERVISOR_UID, SUPERVISOR_UID, SUPERVISOR_UID)
     masks = (_CapabilitySet * 2)(_CapabilitySet(CAP_KILL, CAP_KILL, 0), _CapabilitySet())
-    with _privilege_step("supervisor-capset"):
+    with startup_step("supervisor-capset"):
         _set_capability_masks(masks)
-    with _privilege_step("keepcaps-disable"):
+    with startup_step("keepcaps-disable"):
         _prctl(PR_SET_KEEPCAPS, 0)
 
 
@@ -136,6 +124,7 @@ def drop_failed_supervisor_privileges() -> None:
     if os.getpid() != 1:
         raise SupervisorPrivilegeError("supervisor-identity")
     _require_single_threaded_init()
+    _prctl(PR_SET_NO_NEW_PRIVS, 1)
     uid = (SUPERVISOR_UID,) * 3
     if os.getgroups():
         os.setgroups([])
@@ -148,8 +137,10 @@ def drop_failed_supervisor_privileges() -> None:
     if any(int(status[key], 16) for key in capability_sets):
         _set_capability_masks((_CapabilitySet * 2)())
         status = proc_status()
-    if os.getresuid() != uid or os.getresgid() != uid or os.getgroups() or any(
-        int(status[key], 16) for key in capability_sets
+    if (
+        os.getresuid() != uid or os.getresgid() != uid or os.getgroups()
+        or status["NoNewPrivs"] != "1"
+        or any(int(status[key], 16) for key in capability_sets)
     ):
         raise SupervisorPrivilegeError("supervisor-identity")
 
@@ -175,39 +166,51 @@ class ContainerGuest:
         if os.getuid() != 0 or os.getpid() != 1:
             raise SupervisorPrivilegeError("supervisor-identity")
         _prepare_guest_capabilities()
-        ready, ready_send = multiprocessing.Pipe(duplex=False)
-        work_recv, work = multiprocessing.Pipe(duplex=False)
-        result, result_send = multiprocessing.Pipe(duplex=False)
-        fds = (ready_send.fileno(), work_recv.fileno(), result_send.fileno())
+        process = None
         try:
-            with _privilege_step("guest-spawn"):
-                process = subprocess.Popen(
-                    [sys.executable, "-m", __name__, *(str(fd) for fd in fds)],
-                    pass_fds=fds, user=GUEST_UID, group=GUEST_UID, extra_groups=[], start_new_session=True,
-                    cwd=GUEST_SCRATCH, stdin=subprocess.DEVNULL,
-                    env={
-                        "PATH": "/usr/local/bin:/usr/bin:/bin",
-                        "HOME": GUEST_SCRATCH, "TMPDIR": GUEST_SCRATCH,
-                        "PYTHONPATH": "/app", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
-                        "SSL_CERT_FILE": str(GUEST_CA),
-                        "BIFROST_API_URL": ingress, "BIFROST_BAKED_WHEELS_ONLY": "1",
-                        "BIFROST_VERSION": os.environ.get("BIFROST_VERSION", ""),
-                    },
-                )
-            # The child waits on its work pipe before initializing. An error
-            # in the supervisor-only drop closes that pipe without a grant.
-            _drop_supervisor_privileges()
-            # wait_ready retains the child exit evidence if it already died.
-            with suppress(BrokenPipeError):
-                work.send_bytes(READY)
+            with ExitStack() as parent, ExitStack() as child:
+                with startup_step("guest-pipes"):
+                    ready, ready_send = multiprocessing.Pipe(duplex=False)
+                    parent.enter_context(ready)
+                    child.enter_context(ready_send)
+                    work_recv, work = multiprocessing.Pipe(duplex=False)
+                    child.enter_context(work_recv)
+                    parent.enter_context(work)
+                    result, result_send = multiprocessing.Pipe(duplex=False)
+                    parent.enter_context(result)
+                    child.enter_context(result_send)
+                    fds = (ready_send.fileno(), work_recv.fileno(), result_send.fileno())
+                with startup_step("guest-spawn"):
+                    process = subprocess.Popen(
+                        [sys.executable, "-m", __name__, *(str(fd) for fd in fds)],
+                        pass_fds=fds, user=GUEST_UID, group=GUEST_UID, extra_groups=[], start_new_session=True,
+                        cwd=GUEST_SCRATCH, stdin=subprocess.DEVNULL,
+                        env={
+                            "PATH": "/usr/local/bin:/usr/bin:/bin",
+                            "HOME": GUEST_SCRATCH, "TMPDIR": GUEST_SCRATCH,
+                            "PYTHONPATH": "/app", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+                            "SSL_CERT_FILE": str(GUEST_CA),
+                            "BIFROST_API_URL": ingress, "BIFROST_BAKED_WHEELS_ONLY": "1",
+                            "BIFROST_VERSION": os.environ.get("BIFROST_VERSION", ""),
+                        },
+                    )
+                child.close()
+                # Leave the child behind its work-pipe gate until we can
+                # supervise it under the reduced identity.
+                _drop_supervisor_privileges()
+                with startup_step("guest-grant"):
+                    guest = cls(process, ready, work, result)
+                    with suppress(BrokenPipeError):
+                        work.send_bytes(READY)
+                parent.pop_all()
+                return guest
         except BaseException:
-            for pipe in (ready, work, result):
-                pipe.close()
+            if process is not None:
+                # Closing the work pipe wakes the ungranted guest on EOF.
+                # Reap it before entering a diagnostic-only session.
+                with suppress(subprocess.TimeoutExpired, OSError):
+                    process.wait(timeout=FORCED_STOP_SECONDS)
             raise
-        finally:
-            for pipe in (ready_send, work_recv, result_send):
-                pipe.close()
-        return cls(process, ready, work, result)
 
     def wait_ready(self) -> None:
         deadline = monotonic() + TEMPLATE_START_TIMEOUT_SECONDS

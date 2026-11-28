@@ -7,6 +7,7 @@ from typing import Any, Literal, get_args
 
 from src.worker.remote.guest_init import (
     INIT_REASONS,
+    STARTUP_CAUSE_CLASSES,
     SUPERVISOR_ERRNO_CLASSES,
     SUPERVISOR_PRIVILEGE_STEPS,
     GuestFacts,
@@ -60,6 +61,7 @@ def guest_diagnostic_payload(
         return {
             "event": "guest_fatal", "stage": stage, "exception_class": "SupervisorPrivilegeError",
             "reason": error.step, "errno_class": error.errno_class,
+            **({"cause_class": error.cause_class} if error.cause_class is not None else {}),
             **({"capability_bit": error.bit} if error.bit is not None else {}),
         }
     if isinstance(error, GuestInitError):
@@ -113,6 +115,9 @@ def verify_guest_diagnostic(secret: str, generation: int, sequence: int, payload
         if name == "SupervisorPrivilegeError":
             reason = body.get("reason")
             bit = body.get("capability_bit")
+            if "cause_class" in fields:
+                valid &= body.get("cause_class") in STARTUP_CAUSE_CLASSES
+                fields.remove("cause_class")
             valid &= (
                 stage == "guest-init" and reason in SUPERVISOR_PRIVILEGE_STEPS
                 and body.get("errno_class") in SUPERVISOR_ERRNO_CLASSES

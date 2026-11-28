@@ -17,7 +17,7 @@ from src.models.orm.cloudflare_capacity import (
 from src.models.orm.execution_workers import ExecutionWorker, ExecutionWorkerClaim
 from src.models.orm.executions import Execution
 from src.services.worker_pool.cloudflare_containers_policy import CONTAINER_CLOCK_SKEW, CONTAINERS_SCOPE, container_provider_pin
-from src.services.worker_pool.cloudflare_containers_rest import ContainersRest
+from src.services.worker_pool.cloudflare_containers_rest import ActorObserver, ContainersRest
 from src.services.worker_pool.cloudflare_provisioning import (
     ObservationPending,
     ResourceObservation,
@@ -84,6 +84,7 @@ BOOT_OBSERVATION_MS = 60_000
 async def settle_container_stop(
     db: AsyncSession, rest: ContainersRest, *, token: SecretStr,
     closure: ClosedContainerStart | VoidContainerStart | AbsentContainerStart | EnrolledContainerStop,
+    observer: ActorObserver | None = None,
 ) -> None:
     """Pair a closed start fence with independent authenticated management readback.
 
@@ -110,6 +111,15 @@ async def settle_container_stop(
     ):
         raise ObservationPending("Container stop does not match the durable reservation")
     envelope = dict(pin.container_envelope)
+
+    async def retain_readback() -> None:
+        if observer is not None:
+            await db.refresh(pin, ["container_envelope"], with_for_update=True)
+            assert pin.container_envelope is not None
+            if "provider_observation" in pin.container_envelope:
+                envelope["provider_observation"] = pin.container_envelope["provider_observation"]
+                envelope["provider_observation_instance_id"] = pin.container_envelope["provider_observation_instance_id"]
+
     instance = envelope.get("provider_instance_id")
     void = isinstance(closure, VoidContainerStart)
     absent = isinstance(closure, AbsentContainerStart)
@@ -173,6 +183,7 @@ async def settle_container_stop(
             observation = await rest.observe_instance_outcome(
                 token, closure.application, instance_id=closure.instance_id, image=closure.image,
                 not_before=datetime.fromtimestamp(closure.authorized_at_ms / 1000, UTC),
+                observer=observer,
             )
             if observation is not None:
                 if observation.started_at is not None:
@@ -181,7 +192,8 @@ async def settle_container_stop(
                 if observation.exit_code is not None:
                     envelope["provider_exit_code"] = observation.exit_code
         else:
-            await rest.observe_no_placement(token, closure.application, closure.instance_id)
+            await rest.observe_no_placement(token, closure.application, closure.instance_id, observer=observer)
+        await retain_readback()
         pin.container_envelope = {
             **envelope, "provider_instance_id": closure.instance_id,
             ("voided_unstarted" if void else "settled_absent"): True,
@@ -229,6 +241,7 @@ async def settle_container_stop(
             raise ObservationPending("Enrolled Container stop does not witness its expired reservation") from None
         stop = await rest.observe_instance_outcome(
             token, closure.application, instance_id=closure.instance_id, image=closure.image, not_before=authorized,
+            observer=observer,
         )
         envelope["enrolled_stop_at"] = stopped_at.isoformat()
         if stop is not None:
@@ -237,6 +250,7 @@ async def settle_container_stop(
         stop = await rest.observe_instance_stop(
             token, closure.application, instance_id=closure.instance_id,
             image=closure.image, not_before=closure.last_start_effect_at,
+            observer=observer,
         )
         assert stop.started_at is not None
         if (
@@ -251,6 +265,7 @@ async def settle_container_stop(
         if stop.exit_code is not None:
             envelope["provider_exit_code"] = stop.exit_code
     # Intercepted bytes are not a qualified provider billing measurement.
+    await retain_readback()
     pin.container_envelope = envelope
     observed_at = await db.scalar(select(func.clock_timestamp()))
     assert observed_at is not None

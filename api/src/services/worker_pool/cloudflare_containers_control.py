@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Literal
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.models import ContainerActorObservation
 from src.core.database import get_db_context
 from src.models.orm.cloudflare_capacity import (
     CloudflareCapacityScope,
@@ -23,7 +25,7 @@ from src.models.orm.work_dispatches import WorkDispatch
 from src.services.worker_pool.cloudflare_admission import cloudflare_claim_allowed
 from src.services.worker_pool.cloudflare_containers_auth import request_container_control
 from src.services.worker_pool.cloudflare_containers_policy import CONTAINERS_SCOPE, container_provider_pin
-from src.services.worker_pool.cloudflare_containers_rest import ContainerStartUnverified, ContainersRest
+from src.services.worker_pool.cloudflare_containers_rest import ActorReadback, ContainerStartUnverified, ContainersRest
 from src.services.worker_pool.cloudflare_containers_settlement import (
     BOOT_OBSERVATION_MS,
     AbsentContainerStart,
@@ -133,6 +135,51 @@ async def load_container_control(db: AsyncSession, worker_id: UUID) -> Container
     )
 
 
+async def _record_actor_readback(worker_id: UUID, instance_id: str, readback: ActorReadback) -> None:
+    # Readbacks remain evidence even when the settlement fence is pending
+    # or its transaction rolls back. Never store provider response text.
+    async with get_db_context() as db:
+        current = await db.get(CloudflareWorkerReservation, worker_id, with_for_update=True)
+        if current is None or current.container_envelope is None or current.container_stopped_at is not None:
+            return
+        journal = current.container_envelope
+        if (
+            journal.get("provider_instance_id") not in (None, instance_id)
+            or journal.get("provider_observation_instance_id") not in (None, instance_id)
+        ):
+            return
+        previous = journal.get("provider_observation") or {}
+        now = await db.scalar(select(func.clock_timestamp()))
+        assert now is not None
+        stamp = now.isoformat()
+        observation: ContainerActorObservation = {
+            "first_observed_at": previous.get("first_observed_at", stamp),
+            "last_observed_at": stamp,
+            "get_count": previous.get("get_count", 0) + 1,
+            "last_result": readback.result,
+            "state": readback.state if readback.result == "present" else previous.get("state"),
+            "started_at": readback.started_at if readback.result == "present" else previous.get("started_at"),
+            "stopped_at": readback.stopped_at if readback.result == "present" else previous.get("stopped_at"),
+            "exit_code": readback.exit_code if readback.result == "present" else previous.get("exit_code"),
+        }
+        current.container_envelope = {
+            **journal, "provider_observation_instance_id": instance_id, "provider_observation": observation,
+        }
+
+
+async def observe_qualifying_container(
+    adapter: ContainersRest, management: SecretStr, worker_id: UUID, instance_id: str,
+) -> None:
+    """Record an exact read before qualification waits long enough to lose the actor."""
+    async with get_db_context() as db:
+        binding = await load_container_control(db, worker_id)
+
+    await adapter.observe_actor(
+        management, binding.application, instance_id=instance_id,
+        image=binding.prepared_image, observer=partial(_record_actor_readback, worker_id, instance_id),
+    )
+
+
 async def reconcile_container_stop(
     http: httpx.AsyncClient, adapter: ContainersRest, management: SecretStr, worker_id: UUID,
     *, refusal: Receipt | None = None,
@@ -152,6 +199,7 @@ async def reconcile_container_stop(
         enrolled = worker.remote_hello_sequence > 0
 
     uid = str(binding.pin["uid"])
+
     deadline = binding.pin["startDeadline"]
     hard_deadline = binding.pin["deadline"]
     assert isinstance(deadline, int) and isinstance(hard_deadline, int)
@@ -161,6 +209,7 @@ async def reconcile_container_stop(
         if stopped.instance is None or stopped.status not in ("conflict", "pending"):
             raise ObservationPending("Container stop has no exact actor receipt")
         instance = stopped.instance
+        record_readback = partial(_record_actor_readback, worker_id, instance)
         void = refusal if refusal is not None else await binding.request(http, "void")
         if void.status in ("void", "allocation-refused"):
             if void.uid != uid or void.instance != instance or void.startDeadline != deadline or void.voidedAt is None:
@@ -174,6 +223,7 @@ async def reconcile_container_stop(
             if fence.status == "pending" or (enrolled and fence.status == "absent"):
                 placement = await adapter.observe_instance_outcome(
                     management, binding.application, instance_id=instance, image=binding.prepared_image, not_before=start,
+                    observer=record_readback,
                 )
                 if placement is None or placement.started_at is None or fence.status == "absent":
                     now_ms = int(datetime.now(UTC).timestamp() * 1000)
@@ -246,7 +296,7 @@ async def reconcile_container_stop(
         missing_start = False
         async with get_db_context() as db:
             try:
-                await settle_container_stop(db, adapter, token=management, closure=closure)
+                await settle_container_stop(db, adapter, token=management, closure=closure, observer=record_readback)
             except ContainerStartUnverified:
                 # A previously observed fence can outlive the provider's
                 # placement record. Confirm a stopped enrolled actor after

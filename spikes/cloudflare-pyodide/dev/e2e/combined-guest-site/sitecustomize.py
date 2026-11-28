@@ -79,8 +79,16 @@ def install_startup_fault(mode):
     if os.getpid() == 1:
         if mode in ("supervisor-seccomp", "supervisor-seccomp-partial"):
             deny_bounding_drop(mode.endswith("-partial"), container_guest)
-        if mode == "hosted-capabilities":
+        if mode == "pre-hello-pipe":
+            def fail_pipe(*_args, **_kwargs):
+                raise RuntimeError("rehearsal-secret-in-guest-exception")
+            container_guest.multiprocessing.Pipe = fail_pipe
+        if mode in ("hosted-capabilities", "exact-hosted-conditions"):
             bounding = int(container_guest.proc_status()["CapBnd"], 16)
+            if mode == "exact-hosted-conditions":
+                assert bounding == 0xabac35fb
+                assert Path("/sys/fs/cgroup/cpu.max").read_text().split() == ["100000", "100000"]
+                assert int(Path("/sys/fs/cgroup/memory.max").read_text()) == 4 * 1024**3
             assert bounding
             set_init_inheritable(bounding, container_guest)
             print("bifrost-local-hosted-capabilities: PID 1 inheritable equals nonzero bounding", flush=True)
@@ -110,7 +118,7 @@ def install_startup_fault(mode):
                     set_init_inheritable(container_guest.CAP_KILL, container_guest)
                 env = kwargs["env"]
                 env["PYTHONPATH"] = fault_dir + ":" + env["PYTHONPATH"]
-                if mode != "hosted-capabilities":
+                if mode not in ("hosted-capabilities", "exact-hosted-conditions"):
                     env["REHEARSAL_GUEST_INIT_FAULT"] = mode
                 if mode == "identity":
                     kwargs["group"] = 1002

@@ -11,12 +11,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args
 
 import httpx
 
 from pydantic import SecretStr
 
+from shared.models import ContainerActorReadResult, ContainerActorState
 from src.services.worker_pool.cloudflare_containers_auth import container_scope_public_key
 from src.services.worker_pool.cloudflare_containers_policy import CONTAINER_CLOCK_SKEW, ContainersPolicy
 from src.services.worker_pool.cloudflare_containers_release import (
@@ -39,7 +40,9 @@ from src.services.worker_pool.cloudflare_provisioning import (
 )
 from src.services.worker_pool.cloudflare_workers_rest import (
     OWNER_BINDING,
+    CloudflareManagementDenied,
     CloudflareRestObservation,
+    CloudflareRestUnavailable,
     ConfiguredWorkersScript,
     ScriptRestProvisioner,
     WorkersRestCleanup,
@@ -71,6 +74,43 @@ class InstanceStop:
     stopped_at: datetime
     terminal_state: str
     exit_code: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ActorReadback:
+    result: ContainerActorReadResult
+    state: ContainerActorState | None = None
+    started_at: str | None = None
+    stopped_at: str | None = None
+    exit_code: int | None = None
+
+    @classmethod
+    def present(cls, placement: dict[str, Any]) -> "ActorReadback":
+        status = placement.get("status")
+        status = status if isinstance(status, dict) else {}
+        state = status.get("state")
+        state = cast(ContainerActorState, state) if state in get_args(ContainerActorState) else "unknown"
+        code = status.get("exit_code")
+        return cls(
+            "present", state, _diagnostic_timestamp(placement.get("started_at")),
+            _diagnostic_timestamp(status.get("updated_at")) if state in _TERMINAL_INSTANCE_STATES else None,
+            code if type(code) is int and -(2**31) <= code < 2**31 else None,
+        )
+
+
+ActorObserver = Callable[[ActorReadback], Awaitable[None]]
+
+
+def _diagnostic_timestamp(value: object) -> str | None:
+    if not isinstance(value, str) or len(value) > 48:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+        if timestamp.tzinfo is not None:
+            return timestamp.astimezone(UTC).isoformat()
+    except (ValueError, OverflowError):
+        pass
+    return None
 
 
 class ContainerStartUnverified(ObservationPending):
@@ -323,11 +363,11 @@ class ContainersRest(WorkersRestCleanup):
 
     async def observe_instance_stop(
         self, token: SecretStr, application: ResourceObservation, *, instance_id: str,
-        image: str, not_before: datetime,
+        image: str, not_before: datetime, observer: ActorObserver | None = None,
     ) -> InstanceStop:
         """Read the exact application and actor without waking the Durable Object."""
         observed = await self.observe_instance_outcome(
-            token, application, instance_id=instance_id, image=image, not_before=not_before,
+            token, application, instance_id=instance_id, image=image, not_before=not_before, observer=observer,
         )
         if observed is None:
             raise ContainerStartUnverified("Missing instance readback does not witness a stopped placement")
@@ -337,14 +377,12 @@ class ContainersRest(WorkersRestCleanup):
 
     async def observe_instance_outcome(
         self, token: SecretStr, application: ResourceObservation, *, instance_id: str,
-        image: str, not_before: datetime,
+        image: str, not_before: datetime, observer: ActorObserver | None = None,
     ) -> InstanceStop | None:
         """Read a stopped, failed-before-start, or missing exact actor."""
-        placement = await self._instance_inventory(token, application, instance_id)
+        placement = await self._instance_inventory(token, application, instance_id, image=image, observer=observer)
         if placement is None:
             return None
-        if placement.get("image") != image:
-            raise OwnershipConflict("Container placement differs from its journal")
         try:
             status = placement["status"]
             state = status["state"]
@@ -368,12 +406,21 @@ class ContainersRest(WorkersRestCleanup):
             stopped_at.astimezone(UTC), state, exit_code,
         )
 
-    async def observe_no_placement(self, token: SecretStr, application: ResourceObservation, instance_id: str) -> None:
-        if await self._instance_inventory(token, application, instance_id) is not None:
+    async def observe_no_placement(
+        self, token: SecretStr, application: ResourceObservation, instance_id: str, *, observer: ActorObserver | None = None,
+    ) -> None:
+        if await self._instance_inventory(token, application, instance_id, observer=observer) is not None:
             raise ObservationPending("A void Container still has a provider placement")
+
+    async def observe_actor(
+        self, token: SecretStr, application: ResourceObservation, *, instance_id: str,
+        image: str, observer: ActorObserver,
+    ) -> None:
+        await self._instance_inventory(token, application, instance_id, image=image, observer=observer)
 
     async def _instance_inventory(
         self, token: SecretStr, application: ResourceObservation, instance_id: str,
+        *, image: str | None = None, observer: ActorObserver | None = None,
     ) -> dict[str, Any] | None:
         name = _name(application.intent, "container_application")
         account = application.intent.target.account_id
@@ -393,16 +440,28 @@ class ContainersRest(WorkersRestCleanup):
         # The exact actor endpoint includes named actors and does not depend
         # on the size or lifecycle state of the application's history.
         # https://developers.cloudflare.com/api/resources/containers/subresources/applications/subresources/instances/methods/get/
-        observed = await self._request(token, account, "GET", f"{path}/instances/{instance_id}", allow_missing=True)
+        try:
+            observed = await self._request(token, account, "GET", f"{path}/instances/{instance_id}", allow_missing=True)
+        except (CloudflareManagementDenied, CloudflareRestObservation, CloudflareRestUnavailable, httpx.HTTPError):
+            if observer is not None:
+                await observer(ActorReadback("unavailable"))
+            raise
         if observed is None:
+            if observer is not None:
+                await observer(ActorReadback("missing"))
             return None
-        placement = observed["result"]
+        placement = observed.get("result")
         if (
             not isinstance(placement, dict) or placement.get("application_id") != application.provider_id
             or placement.get("id") != instance_id
+            or (image is not None and placement.get("image") != image)
         ):
+            if observer is not None:
+                await observer(ActorReadback("mismatch"))
             raise OwnershipConflict("Container placement differs from the exact actor or application",
                                     OwnershipResource.CONTAINER_APPLICATION, OwnershipCheck.RECEIPT_MISMATCH)
+        if observer is not None:
+            await observer(ActorReadback.present(placement))
         return placement
 
 

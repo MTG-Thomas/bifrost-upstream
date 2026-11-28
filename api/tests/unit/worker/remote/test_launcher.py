@@ -33,8 +33,13 @@ from src.worker.remote.protocol import STATIC_INCARNATION_LOST, ControlEnvelope,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("session", ["accepted", "refused", "privileges-retained"])
-async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatch, session) -> None:
+@pytest.mark.parametrize(("session", "step", "exit_code"), [
+    ("accepted", "bounding-drop", 37), ("refused", "bounding-drop", 37),
+    ("privileges-retained", "bounding-drop", 37), ("accepted", "guest-start", 52),
+    ("accepted", "launch-lifetime", 49), ("unavailable", "control-headers", 46),
+    ("unavailable", "launcher-identity", 47), ("unavailable", "control-credential", 53),
+])
+async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatch, session, step, exit_code) -> None:
     from src.worker.remote import launcher as launcher_module
 
     secret = "fixture-control-key"
@@ -44,15 +49,28 @@ async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatc
     monkeypatch.setenv("BIFROST_CONTAINER_RELEASE", "a" * 64)
     monkeypatch.setenv("BIFROST_WORKER_CONTROL_SECRET", secret)
     monkeypatch.delenv("BIFROST_CONTAINER_PROBE_NONCE", raising=False)
-    monkeypatch.setattr(launcher_module, "load_launcher_identity", lambda: identity)
-    monkeypatch.setattr(launcher_module, "load_control_headers", lambda _url: {"test": "header"})
-    monkeypatch.setattr(launcher_module, "_load_container_lifetime", lambda: (60, 120))
+    def failure_at(name):
+        return RuntimeError("sensitive-startup-value") if name == step else None
+
+    monkeypatch.setattr(launcher_module, "load_launcher_identity", Mock(
+        return_value=identity, side_effect=failure_at("launcher-identity"),
+    ))
+    monkeypatch.setattr(launcher_module, "load_control_headers", Mock(
+        return_value={"test": "header"}, side_effect=failure_at("control-headers"),
+    ))
+    monkeypatch.setattr(launcher_module, "_load_container_lifetime", Mock(
+        return_value=(60, 120), side_effect=failure_at("launch-lifetime"),
+    ))
     monkeypatch.setattr(launcher_module.ContainerGuest, "start_image", Mock(
-        side_effect=SupervisorPrivilegeError("bounding-drop", errno.EPERM, bit=5),
+        return_value=SimpleNamespace(stop=AsyncMock(), close=Mock()),
+        side_effect=(
+            SupervisorPrivilegeError("bounding-drop", errno.EPERM, bit=5) if step == "bounding-drop"
+            else failure_at("guest-start")
+        ),
     ))
     drop = Mock(side_effect=PermissionError() if session == "privileges-retained" else None)
     monkeypatch.setattr(launcher_module, "drop_failed_supervisor_privileges", drop)
-    load_secret = Mock(return_value=secret)
+    load_secret = Mock(return_value=secret, side_effect=failure_at("control-credential"))
     monkeypatch.setattr(launcher_module, "_load_containers_control_secret", load_secret)
     monkeypatch.setattr(signal, "signal", Mock())
     monkeypatch.setattr(signal, "setitimer", Mock())
@@ -74,12 +92,15 @@ async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatc
         yield socket
 
     monkeypatch.setattr(launcher_module, "connect_control", connect)
-    assert await launcher_module._run_launcher() == 1
+    assert await launcher_module._run_launcher() == exit_code
     start.assert_not_awaited()
     if session == "privileges-retained":
         assert not connect_attempts
         load_secret.assert_not_called()
         socket.send.assert_not_awaited()
+        return
+    if session == "unavailable":
+        assert not connect_attempts
         return
     assert len(connect_attempts) == 1
     messages = [call.args[0] for call in socket.send.await_args_list]
@@ -91,10 +112,13 @@ async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatc
         return
     assert len(messages) == 2
     frame = ControlEnvelope.from_json(messages[1])
+    assert "sensitive-startup-value" not in messages[1]
     assert verify_guest_diagnostic(secret, 1, frame.sequence, frame.payload) == {
         "event": "guest_fatal", "stage": "guest-init",
-        "exception_class": "SupervisorPrivilegeError", "reason": "bounding-drop",
-        "errno_class": "EPERM", "capability_bit": 5,
+        "exception_class": "SupervisorPrivilegeError", "reason": step,
+        **({"errno_class": "EPERM", "capability_bit": 5} if step == "bounding-drop" else {
+            "errno_class": "none", "cause_class": "RuntimeError",
+        }),
     }
     socket.close.assert_awaited_once_with(code=1011, reason="Launcher supervision failed")
 

@@ -39,7 +39,7 @@ from src.worker.remote.container_egress import run_container_egress_checks
 from src.worker.remote.container_guest import ContainerGuest, drop_failed_supervisor_privileges
 from src.worker.remote.control_connection import connect_control, load_control_headers
 from src.worker.remote.guest_diagnostics import GuestStage, guest_diagnostic_payload, guest_diagnostic_signature
-from src.worker.remote.guest_init import SupervisorPrivilegeError
+from src.worker.remote.guest_init import SupervisorPrivilegeError, startup_step
 from src.worker.remote.identity import LauncherIdentity, load_launcher_identity
 from src.worker.remote.platform_stage_protocol import StageBinding
 from src.worker.remote.platform_stages import PlatformStages, StageProgram
@@ -1194,10 +1194,19 @@ async def run_launcher(
 
     # Operator telemetry for the launcher process (spans, run metrics).
     # No-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
-    init_telemetry(role="worker")
+    managed = os.environ.get("BIFROST_BAKED_WHEELS_ONLY") == "1"
     try:
+        init_telemetry(role="worker")
         async with worker_network():
             return await _run_launcher(on_ready=on_ready, on_stop=on_stop)
+    except Exception as exc:  # noqa: BLE001 - PID 1 must return a sanitized setup outcome
+        if not managed:
+            raise
+        failure = SupervisorPrivilegeError(
+            "launcher-setup", exc.errno if isinstance(exc, OSError) else None, cause_class=type(exc).__name__,
+        )
+        logger.error("%s", failure)
+        return failure.exit_code
     finally:
         shutdown_telemetry()
         await close_shared_storage_clients()
@@ -1212,8 +1221,20 @@ async def _run_launcher(
     api_url = os.environ.get("BIFROST_API_URL", "http://api:8000").rstrip("/")
     control_url = api_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
     control_url += "/api/worker-control"
-    control_headers = load_control_headers(control_url)
-    identity = load_launcher_identity()
+    managed = os.environ.get("BIFROST_BAKED_WHEELS_ONLY") == "1"
+    try:
+        if managed:
+            with startup_step("control-headers"):
+                control_headers = load_control_headers(control_url)
+            with startup_step("launcher-identity"):
+                identity = load_launcher_identity()
+        else:
+            control_headers = load_control_headers(control_url)
+            identity = load_launcher_identity()
+    except SupervisorPrivilegeError as exc:
+        # A malformed transport or identity cannot authenticate a report.
+        logger.error("%s", exc)
+        return exc.exit_code
     containers = identity.form == "external" and "BIFROST_WORKER_CONTROL_SECRET" in os.environ
     container_release = None
     probe_nonce = None
@@ -1222,32 +1243,50 @@ async def _run_launcher(
     container_deadline = None
     container_guest = None
     startup_failure = None
-    if os.environ.get("BIFROST_BAKED_WHEELS_ONLY") == "1":
-        container_release = os.environ.pop("BIFROST_CONTAINER_RELEASE", "")
-        probe_nonce = os.environ.pop("BIFROST_CONTAINER_PROBE_NONCE", None)
-        if not containers or not api_url.startswith("https://") or not container_release:
-            raise RuntimeError("The Container release requires explicit incarnation, release and HTTPS ingress pins")
-        if probe_nonce is not None and re.fullmatch(r"[A-Za-z0-9_-]{43}", probe_nonce) is None:
-            raise RuntimeError("Invalid Container qualification challenge")
-        remaining, idle_seconds = _load_container_lifetime()
-        container_deadline = time.monotonic() + remaining
+    if managed:
         try:
-            container_guest = ContainerGuest.start_image(api_url)
+            with startup_step("launch-pins"):
+                container_release = os.environ.pop("BIFROST_CONTAINER_RELEASE", "")
+                probe_nonce = os.environ.pop("BIFROST_CONTAINER_PROBE_NONCE", None)
+                if identity.form != "external" or not api_url.startswith("https://") or not container_release:
+                    raise ValueError("Invalid managed Container launch pins")
+                if probe_nonce is not None and re.fullmatch(r"[A-Za-z0-9_-]{43}", probe_nonce) is None:
+                    raise ValueError("Invalid Container qualification challenge")
+        except SupervisorPrivilegeError as exc:
+            logger.error("%s", exc)
+            return exc.exit_code
+        containers = True
+        try:
+            with startup_step("launch-lifetime"):
+                remaining, idle_seconds = _load_container_lifetime()
+                container_deadline = time.monotonic() + remaining
+            with startup_step("guest-start"):
+                container_guest = ContainerGuest.start_image(api_url)
         except SupervisorPrivilegeError as exc:
             startup_failure = exc
             logger.error("%s", startup_failure)
             try:
                 drop_failed_supervisor_privileges()
-            except (OSError, SupervisorPrivilegeError, KeyError, ValueError):
+            except Exception:  # noqa: BLE001 - fail closed when the diagnostic identity cannot be proven
                 logger.error("Managed Container could not enter the unprivileged diagnostic identity")
-                return 1
-    try:
+                return startup_failure.exit_code
+            if remaining is None:
+                remaining = CONTAINER_FIRST_GRANT_SECONDS
+                container_deadline = time.monotonic() + remaining
+    if managed:
+        try:
+            with startup_step("control-credential"):
+                secret = _load_containers_control_secret()
+        except SupervisorPrivilegeError as exc:
+            logger.error("%s", exc)
+            if container_guest is not None:
+                try:
+                    await container_guest.stop()
+                finally:
+                    container_guest.close()
+            return exc.exit_code
+    else:
         secret = _load_containers_control_secret() if containers else os.environ["BIFROST_SECRET_KEY"]
-    except (OSError, RuntimeError, KeyError):
-        if startup_failure is None:
-            raise
-        logger.error("Managed Container could not protect its diagnostic credential")
-        return 1
     launcher: Launcher | None = None
     candidate: Launcher | None = None
     stopping = asyncio.Event()
@@ -1296,7 +1335,7 @@ async def _run_launcher(
                             candidate.failed = True
                             candidate._guest_stage = "guest-init"
                             await candidate._close_failed_guest(startup_failure)
-                            return 1
+                            return startup_failure.exit_code
                         launcher = candidate
                         try:
                             await candidate._send_guest_diagnostic()
@@ -1356,8 +1395,8 @@ async def _run_launcher(
                 raise
             except Exception as exc:
                 if startup_failure is not None:
-                    logger.error("Managed Container could not establish its diagnostic session (%s)", type(exc).__name__)
-                    return 1
+                    logger.error("Managed Container could not establish its diagnostic session")
+                    return startup_failure.exit_code
                 if (
                     candidate is not None and identity.form == "static" and not stopping.is_set()
                     and isinstance(exc, ConnectionClosed) and exc.rcvd is not None

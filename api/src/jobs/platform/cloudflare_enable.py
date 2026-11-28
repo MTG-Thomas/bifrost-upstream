@@ -12,6 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from shared.models import CloudflareCapacityPolicy
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import get_settings
@@ -66,7 +67,7 @@ from src.services.worker_pool import cloudflare_tunnel
 from src.services.worker_pool.cloudflare_admission import PrimaryPool, joint_container_readiness
 from src.services.worker_pool.cloudflare_canary import CANARY_DEADLINE_SECONDS, canary_session_failure, run_workers_canary
 from src.services.worker_pool.cloudflare_containers_admission import ContainerAdmissionRefused, reserve_container_canary
-from src.services.worker_pool.cloudflare_containers_control import reconcile_container_stop
+from src.services.worker_pool.cloudflare_containers_control import observe_qualifying_container, reconcile_container_stop
 from src.services.worker_pool.cloudflare_containers_egress import (
     EGRESS_PROOF_MAX_AGE,
     EGRESS_REFRESH_KEY,
@@ -695,6 +696,20 @@ async def _qualify_container_revision(
     failure = None
     mismatch = False
     retirement_failure = None
+    next_actor_read = 0.0
+
+    async def observe_actor(instance_id: str) -> None:
+        nonlocal next_actor_read
+        now = monotonic()
+        if now < next_actor_read:
+            return
+        next_actor_read = now + 2
+        try:
+            await observe_qualifying_container(adapter, management_token, reserved.worker_id, instance_id)
+        except (ObservationPending, CloudflareRestUnavailable, httpx.TransportError, OwnershipConflict,
+                CloudflareManagementDenied, SQLAlchemyError):
+            pass  # The diagnostic read cannot attest readiness or settle the actor.
+
     try:
         async with timeout(CANARY_DEADLINE_SECONDS):
             while verified is None:
@@ -702,6 +717,7 @@ async def _qualify_container_revision(
                     verified = await verify_container_egress(
                         db, http, installation_id=payload.installation_id, revision=payload.revision,
                         release_digest=release.digest, origin=origin, probe_worker_id=reserved.worker_id,
+                        observe_actor=observe_actor,
                     )
                     if verified is None:
                         witness = (await db.execute(select(

@@ -472,25 +472,30 @@ async def test_external_fast_path_hello_is_refused_before_admission() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["bound", "legacy-key", "changed-release", "unknown-reservation", "public-ingress"])
+@pytest.mark.parametrize("mode", [
+    "bound", "legacy-key", "changed-release", "unknown-reservation", "public-ingress",
+    "diagnostic", "empty-no-release",
+])
 async def test_managed_linux_hello_is_bound_to_its_incarnation_key_and_release(mode) -> None:
     release, derived, platform = "a" * 64, "derived-incarnation-key", "platform-key"
     hello = Hello(
         launcher_id=LEASE.launcher_id, incarnation_id=LEASE.worker_id,
         job_uid=None, pod_uid=None, hostname="container", form="external",
         issued_at=int(time.time()), nonce="n" * 32, hello_sequence=1,
-        resource_uid="resource-1", runtime_profile=LINUX_RUNTIME_PROFILE, container_release=release,
+        resource_uid="resource-1", runtime_profile=LINUX_RUNTIME_PROFILE,
+        container_release=None if mode == "empty-no-release" else release,
     )
-    signed = sign_hello(platform if mode == "legacy-key" else derived, hello).to_dict()
+    signed = sign_hello(platform if mode in ("legacy-key", "empty-no-release") else derived, hello).to_dict()
     if mode == "changed-release":
         signed["container_release"] = "b" * 64
     scope = {} if mode == "public-ingress" else {"worker_ingress_authenticate": Mock(return_value=True)}
     socket = AsyncMock(scope=scope)
     socket.receive_text.return_value = json.dumps({
         "event": "hello", "hello": signed, "sample": {"current": 1, "limit": 100},
-        "version": "test-build", "credential_protocol": 2, "handlers": [["workflow.execute", 1]],
+        "version": "test-build", "credential_protocol": 2,
+        "handlers": [] if mode in ("diagnostic", "empty-no-release") else [["workflow.execute", 1]],
     })
-    pin = SimpleNamespace(canary_job_id=None)
+    pin = SimpleNamespace(canary_job_id=LEASE.worker_id if mode == "diagnostic" else None)
     db = AsyncMock()
     db.scalar.return_value = None if mode == "unknown-reservation" else pin
 
@@ -498,18 +503,30 @@ async def test_managed_linux_hello_is_bound_to_its_incarnation_key_and_release(m
     async def database():
         yield db
 
+    host = RemoteControlHost()
+    lease = replace(LEASE, container_release=release)
     with (
         patch("src.worker.remote.host.get_settings", return_value=SimpleNamespace(secret_key=platform)),
         patch("src.worker.remote.host.get_liveness_db_context", database),
         patch("src.worker.remote.host.load_managed_control_key", new=AsyncMock(return_value=derived)) as load_key,
         patch("src.worker.remote.host.admit_external_worker", new=AsyncMock(return_value=LEASE.worker_id)) as admit,
-        patch("src.worker.remote.host.acquire_remote_owner", new=AsyncMock(return_value=None)),
+        patch("src.worker.remote.host.acquire_remote_owner", new=AsyncMock(
+            return_value=lease if mode == "diagnostic" else None,
+        )),
         patch("src.core.requirements_cache.get_requirements", new=AsyncMock()) as requirements,
-        pytest.raises(AuthenticationError),
+        patch("src.worker.remote.host.RemoteSession", return_value=SimpleNamespace(task=Mock())),
+        patch.object(host, "_welcome", new=AsyncMock()) as welcome,
+        patch.object(host, "_start_capacity_canary") as route_canary,
     ):
-        await RemoteControlHost().connect(socket)
+        if mode == "diagnostic":
+            await host.connect(socket)
+            assert welcome.await_args.args[0].handlers == ()
+            route_canary.assert_not_called()
+        else:
+            with pytest.raises(ProtocolError if mode == "empty-no-release" else AuthenticationError):
+                await host.connect(socket)
     requirements.assert_not_awaited()
-    assert admit.await_count == int(mode == "bound")
+    assert admit.await_count == int(mode in ("bound", "diagnostic"))
     if mode == "public-ingress":
         load_key.assert_not_awaited()
         db.scalar.assert_not_awaited()

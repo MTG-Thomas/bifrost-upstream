@@ -53,7 +53,7 @@ async def container_qualification_evidence(
     if not envelope:
         return None
     diagnostic = dict(envelope.get("guest_diagnostic") or {})
-    for key in ("provider_terminal_state", "provider_exit_code"):
+    for key in ("provider_terminal_state", "provider_exit_code", "provider_observation"):
         if key in envelope:
             diagnostic[key] = envelope[key]
     return _QUALIFICATION_EVIDENCE.validate_python(diagnostic) if diagnostic else None

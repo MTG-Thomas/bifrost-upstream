@@ -4,17 +4,17 @@ import {createServer, request} from 'node:http';
 
 export const faultDirectory = '/opt/bifrost-fault-hook';
 export const faultMarker = 'bifrost-local-fault-hook: ' + faultDirectory + '/sitecustomize.py';
-export const hostedCapabilityMode = 'hosted-capabilities';
+export const hostedCapabilityModes = ['hosted-capabilities', 'exact-hosted-conditions'];
 export const hostedCapabilityMarker = 'bifrost-local-hosted-capabilities: PID 1 inheritable equals nonzero bounding';
 export const guestInitFaults = [
   'identity', 'prctl', 'capabilities', 'ca-unreadable', 'scratch-unwritable',
   'runtime-import', 'settings', 'hook', 'ready-exit', 'ready-signal',
-  'supervisor-seccomp', 'supervisor-seccomp-partial',
+  'supervisor-seccomp', 'supervisor-seccomp-partial', 'pre-hello-pipe',
 ];
 
 export function mountFaultHook(launch, {mode, image, source}) {
   if (mode === 'off' || launch.Image !== image) return false;
-  const fault = (guestInitFaults.includes(mode) || mode === hostedCapabilityMode)
+  const fault = (guestInitFaults.includes(mode) || hostedCapabilityModes.includes(mode))
     ? 'REHEARSAL_GUEST_INIT_FAULT=' + mode
     : 'REHEARSAL_FAIL_GUEST_AFTER_HELLO=' + (mode === 'reconnect' ? '2' : '1');
   assert.ok(launch.Env.includes(fault));
@@ -23,6 +23,11 @@ export function mountFaultHook(launch, {mode, image, source}) {
   launch.Env = launch.Env.filter((value) => !value.startsWith('PYTHONPATH='));
   launch.Env.push('PYTHONPATH=' + faultDirectory + ':' + pythonPath);
   const host = launch.HostConfig ??= {};
+  if (mode === 'exact-hosted-conditions') {
+    host.CapAdd = [...new Set([...(host.CapAdd ?? []), 'NET_ADMIN', 'SYS_PTRACE', 'SYS_ADMIN', 'SYS_NICE', 'SYS_RESOURCE', 'SYS_TIME'])];
+    host.NanoCpus = 1_000_000_000;
+    host.Memory = host.MemorySwap = 4 * 1024 ** 3;
+  }
   const mounts = host.Mounts ??= [];
   assert.ok(!mounts.some((mount) => mount.Target === faultDirectory));
   mounts.push({Type: 'bind', Source: source, Target: faultDirectory, ReadOnly: true});

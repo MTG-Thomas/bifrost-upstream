@@ -3,7 +3,8 @@
 import errno
 import os
 import re
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -39,21 +40,54 @@ INIT_REASONS = frozenset(INIT_CODES.values()) | {
 SupervisorPrivilegeStep = Literal[
     "supervisor-identity", "single-thread", "capget", "inheritable-clear", "bounding-read", "bounding-drop",
     "no-new-privs", "keepcaps-enable", "setgroups", "setresgid", "setresuid", "supervisor-capset",
-    "keepcaps-disable", "guest-spawn",
+    "keepcaps-disable", "guest-spawn", "control-headers", "launcher-identity", "launch-pins",
+    "launch-lifetime", "guest-pipes", "guest-grant", "guest-start", "control-credential", "launcher-setup",
 ]
 SUPERVISOR_PRIVILEGE_STEPS = get_args(SupervisorPrivilegeStep)
+STARTUP_EXIT_CODES: dict[SupervisorPrivilegeStep, int] = {
+    "supervisor-identity": 32, "single-thread": 33, "capget": 34, "inheritable-clear": 35,
+    "bounding-read": 36, "bounding-drop": 37, "no-new-privs": 38, "keepcaps-enable": 39,
+    "setgroups": 40, "setresgid": 41, "setresuid": 42, "supervisor-capset": 43,
+    "keepcaps-disable": 44, "guest-spawn": 45, "control-headers": 46, "launcher-identity": 47,
+    "launch-pins": 48, "launch-lifetime": 49, "guest-pipes": 50, "guest-grant": 51,
+    "guest-start": 52, "control-credential": 53, "launcher-setup": 54,
+}
+STARTUP_CAUSE_CLASSES = (
+    "OSError", "PermissionError", "FileNotFoundError", "RuntimeError", "ValueError", "TypeError",
+    "KeyError", "MemoryError", "SubprocessError", "TimeoutExpired", "IdentityError", "OverflowError",
+    "AttributeError", "EOFError", "Exception",
+)
 SUPERVISOR_ERRNO_CLASSES = (
     "EPERM", "EACCES", "EINVAL", "ENOSYS", "EAGAIN", "ENOMEM", "EIO", "ENOENT", "none", "other",
 )
 
 
 class SupervisorPrivilegeError(RuntimeError):
-    def __init__(self, step: SupervisorPrivilegeStep, code: int | None = None, *, bit: int | None = None):
+    def __init__(
+        self, step: SupervisorPrivilegeStep, code: int | None = None, *,
+        bit: int | None = None, cause_class: str | None = None,
+    ):
         name = errno.errorcode.get(code) if code is not None else "none"
         self.errno_class = name if name is not None and name in SUPERVISOR_ERRNO_CLASSES else "other"
         self.step = step
         self.bit = bit
-        super().__init__(f"Managed Container supervisor setup failed: {step} ({self.errno_class})")
+        self.cause_class = cause_class if cause_class in STARTUP_CAUSE_CLASSES else (
+            None if cause_class is None else "Exception"
+        )
+        self.exit_code = STARTUP_EXIT_CODES[step]
+        super().__init__(f"Managed Container startup failed: {step} ({self.cause_class or type(self).__name__}, {self.errno_class})")
+
+
+@contextmanager
+def startup_step(step: SupervisorPrivilegeStep, *, bit: int | None = None) -> Iterator[None]:
+    try:
+        yield
+    except SupervisorPrivilegeError:
+        raise
+    except Exception as exc:
+        raise SupervisorPrivilegeError(
+            step, exc.errno if isinstance(exc, OSError) else None, bit=bit, cause_class=type(exc).__name__,
+        ) from None
 
 
 class GuestInitError(RuntimeError):

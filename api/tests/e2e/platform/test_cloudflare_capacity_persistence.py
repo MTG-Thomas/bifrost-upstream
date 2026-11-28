@@ -3984,6 +3984,7 @@ async def test_disconnect_retry_recovers_failed_container_canary(
     alive = {"application", "script", "registry", *namespace_ids.values()}
     fence = "pending"
     retirement_pending = not observed_start
+    actor_reads = 0
     events = []
     app_row = {
         "id": app.provider_id, "name": app.target_name, "account_id": app.account_id,
@@ -3993,7 +3994,7 @@ async def test_disconnect_retry_recovers_failed_container_canary(
     owner = worker_owner_value(lifecycle_job._resource_intent(script))
 
     def provider(request):
-        nonlocal fence, retirement_pending, closed_ms, expected_stop
+        nonlocal fence, retirement_pending, closed_ms, expected_stop, actor_reads
         path = request.url.path
         if request.url.host == "container-scope.example.test":
             body = json.loads(request.content)
@@ -4051,6 +4052,7 @@ async def test_disconnect_retry_recovers_failed_container_canary(
         assert request.url.host == "api.cloudflare.com"
         if path.endswith(f"/instances/{actor}"):
             assert "application" in alive
+            actor_reads += 1
             if placement == "enrolled-missing":
                 return httpx.Response(404)
             result = {
@@ -4173,6 +4175,16 @@ async def test_disconnect_retry_recovers_failed_container_canary(
     assert pin.container_envelope is not None
     assert pin.container_envelope["provider_instance_id"] == actor
     assert pin.container_envelope["registry_closed_at"] == closed_ms
+    observation = pin.container_envelope["provider_observation"]
+    assert observation["get_count"] == actor_reads >= 2
+    assert now <= datetime.fromisoformat(observation["first_observed_at"]) <= datetime.fromisoformat(
+        observation["last_observed_at"],
+    )
+    assert observation["last_result"] == ("missing" if placement == "enrolled-missing" else "present")
+    assert observation["started_at"] == (started.isoformat() if observed_start else None)
+    assert observation["stopped_at"] == (None if placement == "enrolled-missing" else stopped.isoformat())
+    assert observation["exit_code"] == (None if placement == "enrolled-missing" else 1)
+    assert observation["state"] == (None if placement == "enrolled-missing" else "failed")
     if placement != "enrolled-missing":
         assert pin.container_envelope["provider_terminal_state"] == "failed"
         assert pin.container_envelope["provider_exit_code"] == 1
