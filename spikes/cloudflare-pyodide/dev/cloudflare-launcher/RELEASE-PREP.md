@@ -46,10 +46,37 @@ test a normal workflow handler. The managed diagnostic-only exception
 remains restricted to signed Container releases.
 The corrected TLS test passed on the final candidate. TypeScript, lint,
 and all 4,517 client unit tests also passed on that SHA.
+`./test.sh client e2e` passed all 227 Playwright tests.
+`./test.sh unit` passed 14,849 tests and 148 subtests, with 71 deselected.
+
+All 18 local `--containers-hosted-shape` modes passed. The 19 closing
+inventory receipts report no trial resources left and no foreign drift.
+Real seccomp tests refused bounding-set bits 0 and 1, respectively. Both
+recorded a signed `bounding-drop` / `PermissionError` / `EPERM` diagnostic
+and provider exit 37 before Disconnect.
 
 The final CT128 runs are tracked in
 `/tmp/bifrost-rc08-15cd01bde-suite-control` on the Proxmox host.
-The candidate is held for that verification.
+The final `./test.sh e2e` run passed 3,022 tests with 40 skips
+(22:12:07–23:40:27 UTC). CT128 was idle at launch with 8,921 MiB
+available. Across 170 samples, available memory reached a minimum of
+5,021 MiB in CT128 and 12,349 MiB on Proxmox. The app publish,
+package installation, and large-result reconnect cases all passed.
+The transcript and JUnit report are on CT128 at
+`/tmp/bifrost-rc08-15cd01bde-full.log` and
+`/tmp/bifrost-rc08-15cd01bde-full-artifacts/test-results.xml`.
+
+`./test.sh tests/e2e/platform -k "cloudflare or worker_pool or remote"`
+passed 391 tests and timed out in the Workers prewarm burst test while
+waiting for all four preparations. That case
+constructs the Workers bridge directly and does not exercise the new
+Container hello or actor observer. PostgreSQL logged a cancellation of the
+scoped admission and spend query at 20:04:45 UTC, between the database
+clones for the burst and concurrent-budget cases. The bridge gives that
+preparation I/O one second, but the retained log does not establish why
+the query didn't finish. Both prewarm cases passed in the focused
+diagnostic and full backend runs on this SHA. The filtered failure
+remains open. The test's timeout and assertions were preserved.
 
 ## RC07 Verification
 
