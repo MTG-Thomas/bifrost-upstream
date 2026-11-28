@@ -186,6 +186,27 @@ it("shows the sanitized Container qualification failure on Capacity", async () =
 	expect(screen.getByText("failed (exit 1)")).toBeVisible();
 });
 
+it("shows the last confirmed actor and the count when the latest GET found it missing", async () => {
+	const stopped = "2026-11-28T16:40:05.647626Z";
+	mocks.get.mockResolvedValue({
+		installation,
+		deployment: { container_qualification: {
+			stage: "guest-init", fatal_stage: "guest-init", exception_class: "SupervisorPrivilegeError",
+			reason: "bounding-drop", errno_class: "EPERM", capability_bit: 0, cause_class: "PermissionError",
+			provider_observation: {
+				state: "failed", exit_code: 37, last_result: "missing", get_count: 3, started_at: null,
+				stopped_at: stopped, first_observed_at: "2026-11-28T16:40:04Z", last_observed_at: "2026-11-28T16:40:50Z",
+			},
+		} },
+	});
+	renderCapacity();
+	expect(await screen.findByText("PermissionError at guest-init (bounding-drop, EPERM, capability 0)")).toBeVisible();
+	expect(screen.getByText("missing (3 GET requests)")).toBeVisible();
+	expect(screen.getByText("failed (exit 37)")).toBeVisible();
+	expect(screen.getByText("Container Provider Start").nextElementSibling).toHaveTextContent("Unobserved");
+	expect(screen.getByText("Container Provider Stop").nextElementSibling).not.toHaveTextContent("Unobserved");
+});
+
 
 it.each([
 	["Scale In", "scale-in", "scaled_in", "Scaled In"],

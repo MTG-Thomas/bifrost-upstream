@@ -681,6 +681,9 @@ export function CloudflareCapacity() {
 	const [editing, setEditing] = useState(false);
 	const installation = data?.installation;
 	const qualification = data?.deployment?.container_qualification;
+	const placement = qualification?.provider_observation;
+	const providerState = placement ? placement.state : qualification?.provider_terminal_state;
+	const providerExit = placement ? placement.exit_code : qualification?.provider_exit_code;
 	const jobId = acceptedJobId ?? data?.latest_job_id;
 	const job = observedJob?.id === jobId ? observedJob : undefined;
 	const instructions = job?.result?.instructions;
@@ -950,9 +953,18 @@ export function CloudflareCapacity() {
 									{qualification && (
 										<>
 											{qualification.stage != null && <div><dt className="text-muted-foreground">Last Container Guest Stage</dt><dd>{qualification.stage}</dd></div>}
-											{qualification.exception_class != null && <div><dt className="text-muted-foreground">Container Guest Failure</dt><dd>{qualification.exception_class} at {qualification.fatal_stage} ({qualification.reason})</dd></div>}
+											{qualification.exception_class != null && <div><dt className="text-muted-foreground">Container Guest Failure</dt><dd>{qualification.cause_class ?? qualification.exception_class} at {qualification.fatal_stage} ({qualification.reason}{qualification.errno_class && qualification.errno_class !== "none" && `, ${qualification.errno_class}`}{qualification.capability_bit != null && `, capability ${qualification.capability_bit}`})</dd></div>}
 											{qualification.close_code != null && <div><dt className="text-muted-foreground">Container Control Close</dt><dd>{qualification.close_code} ({qualification.close_category})</dd></div>}
-											{qualification.provider_terminal_state != null && <div><dt className="text-muted-foreground">Container Provider State</dt><dd>{qualification.provider_terminal_state}{qualification.provider_exit_code != null && ` (exit ${qualification.provider_exit_code})`}</dd></div>}
+											{providerState != null && <div><dt className="text-muted-foreground">Container Provider State</dt><dd>{providerState}{providerExit != null && ` (exit ${providerExit})`}</dd></div>}
+											{placement && (
+												<>
+													<div><dt className="text-muted-foreground">Last Container Provider Read</dt><dd>{placement.last_result} ({placement.get_count} GET requests)</dd></div>
+													<div><dt className="text-muted-foreground">First Container Provider Read At</dt><dd>{timestamp(placement.first_observed_at)}</dd></div>
+													<div><dt className="text-muted-foreground">Last Container Provider Read At</dt><dd>{timestamp(placement.last_observed_at)}</dd></div>
+													<div><dt className="text-muted-foreground">Container Provider Start</dt><dd>{timestamp(placement.started_at)}</dd></div>
+													<div><dt className="text-muted-foreground">Container Provider Stop</dt><dd>{timestamp(placement.stopped_at)}</dd></div>
+												</>
+											)}
 										</>
 									)}
 									{data.deployment.revision != null && <div><dt className="text-muted-foreground">Ingress and Canary Evidence Revision</dt><dd>{data.deployment.revision}</dd></div>}
