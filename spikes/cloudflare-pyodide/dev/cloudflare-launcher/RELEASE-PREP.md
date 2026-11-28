@@ -2,7 +2,7 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc08 candidate is `7786416b9c9f9158595a97ca807862b645d73f84`
+The rc08 candidate is `15cd01bde1b51fe53e49e1f59e2d8412c3476eb9`
 on local branch `t3/cloudflare-release-rc08`, for tag
 `v2.0.0-rc.2026112802`. It adds pre-hello startup classification and retains
 exact-actor provider observations through retirement and Disconnect.
@@ -12,18 +12,44 @@ and the limits of the local reproduction.
 
 The approved release body is byte-identical (blob `e4d7f006`). The tag pins
 the tested commit before this documentation receipt. The candidate's copy
-of this file still names the published rc07 commit. Use this receipt for
+of this file names the earlier rc08 checkpoint `7786416b9`. Use this receipt for
 the exact tag target and commands.
 
 ## RC08 Verification
 
 The published rc07 Linux image reached READY locally with the hosted
 capability mask, a one-CPU quota, and a 4 GiB memory limit. A second run
-with reduced open-file and core limits also reached READY. These checks
-did not reproduce the hosted failure. The focused rc08 selection passed
-414 tests, including the DTO and CLI contract checks. The remaining
-CT128 runs are tracked in `/tmp/bifrost-rc08-7786416b9-suite-control`
-on the Proxmox host. The candidate is held for that verification.
+with reduced open-file and core limits also reached READY. The first
+end-to-end fixture paired a cached API overlay with the published Linux
+image, which preflight declined because their release revisions differed.
+The matched published rc07 pair then passed qualification, overflow and
+Disconnect with the exact capability mask and limits. Rc08 passed the
+same journey. These checks did not reproduce the hosted failure.
+
+The injected pre-hello pipe failure recorded signed `guest-pipes` /
+`RuntimeError` evidence, provider exit code 50, and three exact-actor GETs
+with retained start and stop timestamps in the job and Capacity status.
+The Capacity page now displays the same evidence in its existing
+qualification panel.
+The focused rc08 selection passed 414 tests, including DTO parity and
+the CLI contract fingerprint. Seven focused platform E2E tests and API
+quality passed. The runner, Node, and direct Docker suites passed 27, 27,
+and 14 checks.
+
+The earlier backend run was interrupted after 1,643 passes and 40 skips
+when the Capacity panel also needed to render the evidence. Its receipt
+is retained under `7786416b9`. The subsequent run on `8b48922c3`
+finished with 3,021 passes, 40 skips, and one static TLS ingress fixture
+failure. The fixture advertised no handlers and correctly received
+WebSocket 1008 under the new gate. The final candidate gives that static
+test a normal workflow handler. The managed diagnostic-only exception
+remains restricted to signed Container releases.
+The corrected TLS test passed on the final candidate. TypeScript, lint,
+and all 4,517 client unit tests also passed on that SHA.
+
+The final CT128 runs are tracked in
+`/tmp/bifrost-rc08-15cd01bde-suite-control` on the Proxmox host.
+The candidate is held for that verification.
 
 ## RC07 Verification
 
@@ -233,9 +259,9 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026112802 7786416b9c9f9158595a97ca807862b645d73f84 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026112802^{commit}')" = 7786416b9c9f9158595a97ca807862b645d73f84 || exit 1
-git -c push.followTags=false push personal 7786416b9c9f9158595a97ca807862b645d73f84:refs/heads/trial/cloudflare-containers-20261124
+git tag -a v2.0.0-rc.2026112802 15cd01bde1b51fe53e49e1f59e2d8412c3476eb9 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026112802^{commit}')" = 15cd01bde1b51fe53e49e1f59e2d8412c3476eb9 || exit 1
+git -c push.followTags=false push personal 15cd01bde1b51fe53e49e1f59e2d8412c3476eb9:refs/heads/trial/cloudflare-containers-20261124
 git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112802:refs/tags/v2.0.0-rc.2026112802
 ```
 
