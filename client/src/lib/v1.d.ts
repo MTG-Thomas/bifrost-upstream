@@ -17601,7 +17601,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "canary-retired" | "workflow-complete" | "disable" | "deadline" | "drain";
+            reason: "canary-retired" | "workflow-complete" | "disable" | "deadline" | "drain" | "late-placement";
             /** Work Completed At */
             work_completed_at: string | null;
             /** Acknowledged */

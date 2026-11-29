@@ -499,7 +499,7 @@ EXPECTED_CONTRACT_FINGERPRINT = (
     # observations without a provider response. The CLI minimum is unchanged.
     # Native start observations and per-canary diagnostics add optional evidence.
     # The CLI continues to read Capacity and job evidence as opaque JSON.
-    "852df740c777deef69d7baa020027315001383949b9547ef11e33aa22886f236"
+    "2b922c1d0734197a262a16cb947463e11c31ff8954f62c230f49d580c2d6b53d"
 )
 
 

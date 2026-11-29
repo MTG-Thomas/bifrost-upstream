@@ -5535,6 +5535,10 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,
             )
             assert isinstance(replacement, CloudflareWorkerReservation) and replacement.worker_id != canary.worker_id
+            retry = enable_job.read_egress_refresh(installation, qualification=True)
+            assert retry is not None and retry.failures == 2
+            assert replacement.container_reserved_at is not None
+            assert retry.retry_at == replacement.container_reserved_at + timedelta(minutes=10)
             assert await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=replacement.worker_id,
             ) is None
