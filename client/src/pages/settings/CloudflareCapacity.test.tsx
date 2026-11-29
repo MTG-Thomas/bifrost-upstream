@@ -256,6 +256,33 @@ it("shows when a completed workflow was destroyed and renders the provider pair 
 });
 
 
+
+it("shows the native start rejection, image timing, and the qualification retry reason", async () => {
+	const imageReady = "2026-11-29T14:35:00Z";
+	const requested = "2026-11-29T14:36:17.949Z";
+	mocks.get.mockResolvedValue({
+		installation,
+		deployment: {
+			container_qualification_attempts: [{
+				attempt: 1,
+				provider_observation: {
+					state: null, exit_code: null, last_result: "missing", get_count: 24,
+					started_at: null, stopped_at: null, first_observed_at: requested, last_observed_at: requested,
+					native_start: {
+						requested_at: requested, result_at: requested, outcome: "rejected",
+						error_name: "TimeoutError", error_category: "transient",
+						image_ready_at: imageReady, ready_to_request_ms: 77949,
+					},
+				},
+			}, { attempt: 2, retry_reason: "transient-native-rejection" }],
+		},
+	});
+	renderCapacity();
+	expect(await screen.findByText("Transient Native Start Rejection")).toBeVisible();
+	expect(screen.getByText("rejected (TimeoutError, transient)")).toBeVisible();
+	expect(screen.getByText("First Canary Image Ready At").nextElementSibling).toHaveTextContent("77949 ms to start request");
+});
+
 it.each([
 	["Scale In", "scale-in", "scaled_in", "Scaled In"],
 	["Reconcile Cloudflare", "reconcile", "enabled", "Admission Closed"],

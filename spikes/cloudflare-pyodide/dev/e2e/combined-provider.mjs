@@ -42,6 +42,8 @@ const preparationReads = new Map();
 let preparationMode = 'ready';
 let guestFatalMode = 'off';
 let destroyExit137 = false;
+let startFault = 'off';
+const qualificationStarts = new Set();
 const hostedCapabilityHellos = new Set();
 let faultDocker = null;
 const faultSource = fileURLToPath(new URL('./combined-guest-site', import.meta.url));
@@ -169,6 +171,10 @@ function containerRuntime(item) {
                     if (image !== this.env.CONTAINERS_PREPARED_IMAGE || options.enableInternet !== false) {
                         throw new Error("Unpinned local Docker start");
                     }
+                    if (localStartFault === "missing") return;
+                    if (localStartFault === "rejected") {
+                        throw new DOMException("rehearsal-secret-in-native-exception", "TimeoutError");
+                    }
                     native.start({...options, image: native.images["bifrost-linux"],
                         env: {...options.env, ...${JSON.stringify(item.destroyExit137
                           ? {REHEARSAL_HOLD_GUEST_AFTER_WORK: '1'} : {})}, ...${JSON.stringify(item.guestFatalMode === 'off' ? {}
@@ -184,7 +190,14 @@ function containerRuntime(item) {
         };
         return new ContainerInstanceLifecycle(ctx, registry, {
   `);
-  worker.manifest.modules = {[item.meta.main_module]: module(local)};
+  const withStartFault = local
+    .replace('lifecycle(uid) {', 'lifecycle(uid, localStartFault) {')
+    .replace('async start(pin, controlKey, nonce = null) {', 'async start(pin, controlKey, nonce = null, localStartFault = null) {')
+    .replace('const lifecycle = this.lifecycle(pin.uid);', 'const lifecycle = this.lifecycle(pin.uid, localStartFault);')
+    .replace('const started = await actor().start(pin, controlKey, nonce);',
+      'const started = await actor().start(pin, controlKey, nonce, request.headers.get("x-rehearsal-local-start"));');
+  assert.notEqual(withStartFault, local);
+  worker.manifest.modules = {[item.meta.main_module]: module(withStartFault)};
   return new Miniflare({cf: false, workers: [
     {dev, config: worker}, outboundRelay(worker.env.CONTAINERS_ORIGIN.value),
   ], containerEngine: {localDocker: {
@@ -461,8 +474,18 @@ async function provider(req, res) {
       assert.ok(application && req.headers.authorization === undefined);
       placementInventory(application);
     }
-    const response = await worker.fetch('https://capacity.test' + capacity[2] + url.search,
-      {method, body, headers: relayHeaders(req.headers)});
+    const headers = relayHeaders(req.headers);
+    delete headers['x-rehearsal-local-start'];
+    if (startFault !== 'off' && container && capacity[2] === '/v1/egress-probe') {
+      const {pin} = JSON.parse(body);
+      assert.equal(pin.tenant, 'qualification-canary');
+      qualificationStarts.add(pin.uid);
+      const first = qualificationStarts.values().next().value;
+      if (pin.uid === first || startFault === 'missing-twice') {
+        headers['x-rehearsal-local-start'] = startFault === 'rejected' ? 'rejected' : 'missing';
+      }
+    }
+    const response = await worker.fetch('https://capacity.test' + capacity[2] + url.search, {method, body, headers});
     const output = Buffer.from(await response.arrayBuffer());
     if (container && response.ok && ['/v1/start', '/v1/egress-probe'].includes(capacity[2])) {
       const {instance} = JSON.parse(output);
@@ -552,6 +575,13 @@ async function provider(req, res) {
   if (relative === '/workers/subdomain') return ok({subdomain: 'rehearsal'});
   if (relative === '/workers/scripts') return ok([...workers.keys()].map((id) => ({id})));
   if (config.containers) {
+    if (path === '/local/native-start-fault' && method === 'POST') {
+      assert.equal(placements.size, 0);
+      const {mode} = await json();
+      assert.ok(['rejected', 'missing-once', 'missing-twice'].includes(mode));
+      startFault = mode;
+      return ok(null);
+    }
     if (path === '/local/destroy-137' && method === 'POST') {
       assert.equal(placements.size, 0);
       destroyExit137 = true;

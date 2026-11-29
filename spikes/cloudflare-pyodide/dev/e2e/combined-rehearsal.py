@@ -280,7 +280,7 @@ if any(row.split()[1] == "00000000" for row in Path("/proc/net/route").read_text
             raise RuntimeError(f"{outcome} job did not succeed")
         return result
 
-    def review_activation(self, mode, *, containers=False):
+    def review_activation(self, mode, *, containers=False, container_canary_limit=None):
         if self.origin != f"http://{self.verify_isolation()}:8000":
             raise RuntimeError("The rehearsal API changed addresses. Activation is blocked.")
         account = self.account
@@ -297,6 +297,8 @@ if any(row.split()[1] == "00000000" for row in Path("/proc/net/route").read_text
         body = {"account_id": account, "credential_ref": staged["credential_ref"], "policy": policy}
         if containers:
             body["containers"] = True
+            if container_canary_limit is not None:
+                body["container_qualification_canaries"] = container_canary_limit
         if mode == "managed":
             body.update(reachability_mode="managed_tunnel", zone_id="b" * 32)
         else:
@@ -309,6 +311,8 @@ if any(row.split()[1] == "00000000" for row in Path("/proc/net/route").read_text
             preview = plan["preview"]
             assert preview["containers_policy"]["enabled"]
             assert preview["containers_policy"]["monthly_instance_hours"] == 100
+            if container_canary_limit is not None:
+                assert preview["containers_policy"]["monthly_qualification_canaries"] == container_canary_limit
             assert Decimal(preview["containers_remaining_instance_hours"]) == 100
             assert 0 < Decimal(preview["containers_fleet_envelope_usd"]) < Decimal(preview["fleet_envelope_usd"]) <= 75
         assert status["installation"] is None and self.install() is None
@@ -1393,7 +1397,7 @@ class HostedContainers(ContainerRehearsal):
 
     def plan_activation(self):
         assert self.canaries() == 0
-        self.review_activation("existing", containers=True)
+        self.review_activation("existing", containers=True, container_canary_limit=2)
         plan = self.image_probe({"receipt": self.activation_request["preflight_receipt"]})
         assert plan["account"] == self.account
         return plan
@@ -1494,7 +1498,7 @@ class HostedContainers(ContainerRehearsal):
         exit_code = qualification.get("provider_exit_code")
         if isinstance(observation, dict):
             fields = ("state", "started_at", "stopped_at", "exit_code", "get_count",
-                      "first_observed_at", "last_observed_at", "last_result")
+                      "first_observed_at", "last_observed_at", "last_result", "native_start")
             details["provider_observation"] = {key: observation[key] for key in fields if key in observation}
             if observation.get("exit_code") is not None:
                 exit_code = observation["exit_code"]
@@ -1526,6 +1530,7 @@ class HostedContainers(ContainerRehearsal):
             **({"qualification_evidence_error": True} if evidence_error else {}),
             "code": result.get("code") or (state.get("error") or {}).get("code"),
             "canary_failure": result.get("canary_failure"),
+            "container_qualification_attempts": result.get("container_qualification_attempts", []),
             "container_qualification": ({key: qualification[key] for key in fields if key in qualification}
                                         | self.actor_evidence(qualification))
             if isinstance(qualification, dict) else None,
@@ -1555,12 +1560,20 @@ class HostedContainers(ContainerRehearsal):
                 raise RuntimeError(f"Enable did not succeed ({code})")
             count = self.canaries()
             job_canaries = self.canaries(job=job)
-            if count > 2 or job_canaries > 1:
+            if count > 2 or job_canaries > 2:
                 raise RuntimeError(f"Qualification stopped ({code or 'canary fence'})")
             self.observe_scheduler("qualification")
             if state["status"] == "succeeded":
-                assert job_canaries == self.canaries(job=job, settled=True) == 1
-                evidence("hosted-shaped-enable", {"attempt": state["attempt"], "settled_canaries": job_canaries})
+                assert job_canaries == self.canaries(job=job, settled=True) and job_canaries in (1, 2)
+                attempts = result.get("container_qualification_attempts", [])
+                if job_canaries == 2:
+                    assert len(attempts) == 2 and attempts[1]["retry_reason"] in (
+                        "transient-native-rejection", "placement-never-visible",
+                    )
+                evidence("hosted-shaped-enable", {
+                    "attempt": state["attempt"], "settled_canaries": job_canaries,
+                    "container_qualification_attempts": attempts,
+                })
                 self.enable_attempts.append(state["attempt"])
                 return result
             # Keep the wait after the first paid reservation below the five-minute
@@ -1606,13 +1619,13 @@ class HostedContainers(ContainerRehearsal):
         if before:
             self.observe_scheduler("before-enable", starting=True)
         job = super().enable()
-        assert self.canaries() == before + 1
-        assert self.canaries(settled=True) == before + 1
+        after = self.canaries()
+        assert before < after <= 2 and self.canaries(settled=True) == after
         return job
 
     def placement_settlement(self, subject, *, canary):
         subject = UUID(subject)
-        selector = (f"r.canary_job_id = '{subject}'" if canary
+        selector = (f"r.canary_job_id = '{subject}' AND r.canary_ack_at IS NOT NULL AND r.canary_sdk_at IS NOT NULL" if canary
                     else f"e.id = '{subject}' AND r.canary_job_id IS NULL AND c.worker_id = r.worker_id")
         return self.sql(f"""SELECT COALESCE((
             SELECT json_build_object(
@@ -1762,6 +1775,9 @@ class HostedContainers(ContainerRehearsal):
             assert owned_namespaces() == namespaces
             self.verify_empty_application(self.provider(app_path))
             self.observe_scheduler("scale-in", settled=True)
+            if self.canaries() == 2:
+                evidence("hosted-re-enable-skipped", {"reason": "trial-canary-allowance-exhausted"})
+                return
             job = self.enable()
             verify_qualification_capabilities()
             self.observe_retired_placement(job, app_path, app["id"], canary=True, verify_destroy=verify_destroy)
@@ -1976,6 +1992,71 @@ def exercise_image_preparation_failure(fixture, trial):
     fixture.provider("/local/image-preparation-mode", "POST", {"mode": "slow"})
 
 
+
+def exercise_native_start(fixture, trial, mode):
+    """Inject a local scheduler outcome while keeping the signed start and stop fences."""
+    plan = trial.plan_activation()
+    baseline = trial.opening_inventory(plan)
+    fixture.provider("/local/native-start-fault", "POST", {"mode": mode})
+    try:
+        accepted = trial.send("/api/capacity/cloudflare/activate", trial.activation_request)
+        job = str(UUID(accepted["job_id"]))
+
+        def terminal():
+            state = trial.send(f"/api/platform-jobs/{job}", method="GET")
+            trial.observe_scheduler("native-start")
+            assert trial.canaries(job=job) <= 2
+            return state if state["status"] not in ACTIVE_JOB else None
+
+        state = wait("Native start qualification", terminal, trial.active_window(trial.enable_result_seconds))
+        result = state["result"]
+        attempts = result["container_qualification_attempts"]
+        assert state["attempt"] == 1
+        assert [item["attempt"] for item in attempts] == [1, 2]
+        expected = "transient-native-rejection" if mode == "rejected" else "placement-never-visible"
+        assert attempts[1]["retry_reason"] == expected
+        assert "rehearsal-secret-in-native-exception" not in json.dumps(state)
+        first = attempts[0]["provider_observation"]
+        assert first["last_result"] == "missing" and first["started_at"] is None and first["state"] is None
+        native = first["native_start"]
+        assert native["stopped_without_running"] is True
+        assert native["image_ready_at"] and native["ready_to_request_ms"] >= 0
+        if mode == "rejected":
+            assert (native["outcome"], native["error_name"], native["error_category"]) == (
+                "rejected", "TimeoutError", "transient",
+            )
+        else:
+            assert native["outcome"] == "returned" and native["error_name"] is None
+            begin, end = map(datetime.fromisoformat, (first["first_observed_at"], first["last_observed_at"]))
+            assert end - begin >= timedelta(seconds=30)
+        if mode == "missing-twice":
+            assert state["status"] == "requires_action" and result["code"] == "CF_CONTAINERS_UNVERIFIED"
+            last = attempts[1]["provider_observation"]
+            assert last["last_result"] == "missing" and last["native_start"]["outcome"] == "returned"
+            assert last["native_start"]["stopped_without_running"] is True
+        else:
+            assert state["status"] == "succeeded" and result["outcome"] == "enabled"
+            last = attempts[1]["provider_observation"]
+            assert last["started_at"] and last["native_start"]["outcome"] == "returned"
+            assert last["native_start"]["image_ready_at"] == native["image_ready_at"]
+        status = trial.send("/api/capacity/cloudflare", method="GET")
+        assert status["deployment"]["container_qualification_attempts"] == attempts
+        assert status["installation"]["admission_open"] is (mode != "missing-twice")
+        assert trial.canaries(job=job) == trial.canaries(job=job, settled=True) == 2
+        rows = trial.sql(f"""SELECT json_agg(json_build_object(
+                'reserved', r.container_reserved_at, 'retired', w.capacity_resource_deleted_at,
+                'closed', r.container_envelope ? 'registry_closed_at',
+                'hello', w.remote_hello_sequence, 'absent', r.container_envelope->'settled_absent'
+            ) ORDER BY r.container_reserved_at) FROM cloudflare_worker_reservations r
+            JOIN execution_workers w ON w.id=r.worker_id WHERE r.canary_job_id='{job}'""")
+        assert all(row["closed"] and row["retired"] for row in rows)
+        assert rows[0]["absent"] is True and rows[0]["hello"] == 0
+        assert datetime.fromisoformat(rows[0]["retired"]) <= datetime.fromisoformat(rows[1]["reserved"])
+        evidence("native-start-qualification", {"mode": mode, "status": state["status"], "canaries": attempts})
+    finally:
+        trial.teardown(baseline, plan, None, sys.exception())
+
+
 GUEST_INIT_FAULTS = (
     "identity", "prctl", "capabilities", "ca-unreadable", "scratch-unwritable",
     "runtime-import", "settings", "hook", "ready-exit", "ready-signal",
@@ -1983,7 +2064,7 @@ GUEST_INIT_FAULTS = (
 )
 
 
-def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None):
+def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None, verify_native_start=False):
     """Fail the real Docker guest after bootstrap and inspect the product evidence."""
     plan = trial.plan_activation()
     baseline = trial.opening_inventory(plan)
@@ -2049,6 +2130,12 @@ def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None):
         assert status["deployment"]["container_qualification"] == result
         assert not status["installation"]["admission_open"]
         assert trial.canaries(job=job) == trial.canaries(job=job, settled=True) == 1
+        if verify_native_start:
+            attempt, = state["result"]["container_qualification_attempts"]
+            assert attempt["attempt"] == 1 and "retry_reason" not in attempt
+            native = attempt["provider_observation"]["native_start"]
+            assert native["outcome"] == "returned" and native["image_ready_at"]
+            evidence("native-start-qualified-guest-failed", {"canaries": 1, "native_start": native})
         assert "rehearsal-secret-in-guest-exception" not in json.dumps([state, status])
         image, = [row for row in fixture.provider("/local/evidence") if row["kind"] == "guest-fault-image"]
         assert image["hook_loaded_from_read_only_mount"] is True
@@ -2099,7 +2186,11 @@ def main():
                         help="Locally rehearse the hosted capability masks, 1 CPU, and 4 GiB of memory")
     parser.add_argument("--exercise-destroy-137", action="store_true",
                         help="Locally model exact-actor destroy with Cloudflare's failed/137 readback")
+    exercises.add_argument("--exercise-native-start", choices=("rejected", "missing-once", "missing-twice", "run-then-fail"),
+                        help="Locally rehearse classified launch outcomes and the single Enable replacement")
     args = parser.parse_args()
+    if args.exercise_native_start and (not args.containers_hosted_shape or args.hosted_containers_config):
+        parser.error("--exercise-native-start requires the local hosted-shaped fixture")
     if args.exercise_destroy_137 and (not args.exercise_exact_hosted_conditions
                                       or not args.containers_hosted_shape or args.hosted_containers_config):
         parser.error("--exercise-destroy-137 requires the local exact-hosted fixture")
@@ -2109,7 +2200,9 @@ def main():
         parser.error("--hosted-containers-config requires --containers-hosted-shape")
     if args.exercise_image_preparation_failure and (not args.containers_hosted_shape or args.hosted_containers_config):
         parser.error("--exercise-image-preparation-failure requires the local hosted-shaped fixture")
-    guest_fatal = args.exercise_guest_fatal or args.exercise_guest_fatal_after_reconnect or bool(args.exercise_guest_init_fault)
+    run_then_fail = args.exercise_native_start == "run-then-fail"
+    guest_fatal = (args.exercise_guest_fatal or args.exercise_guest_fatal_after_reconnect
+                   or bool(args.exercise_guest_init_fault) or run_then_fail)
     if (guest_fatal or capability_mode) and (
         not args.containers_hosted_shape or args.hosted_containers_config
     ):
@@ -2139,7 +2232,10 @@ def main():
             trial = HostedContainers(config)
             if guest_fatal:
                 exercise_guest_fatal(fixture, trial, reconnect=args.exercise_guest_fatal_after_reconnect,
-                                     init_fault=args.exercise_guest_init_fault)
+                                     init_fault=args.exercise_guest_init_fault, verify_native_start=run_then_fail)
+                return
+            if args.exercise_native_start:
+                exercise_native_start(fixture, trial, args.exercise_native_start)
                 return
             if args.exercise_image_preparation_failure:
                 exercise_image_preparation_failure(fixture, trial)

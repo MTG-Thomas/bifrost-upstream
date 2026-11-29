@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from pydantic import TypeAdapter
-from shared.models import ContainerQualificationEvidence
+from shared.models import ContainerQualificationAttempt, ContainerQualificationEvidence
 from shared.models import ContainersPolicy as ContainersPolicy
 from sqlalchemy import (
     DateTime,
@@ -35,7 +35,11 @@ QUALIFICATION_DEFERRED_KEY = "container_qualification_deferred_revision"
 QUALIFICATION_DEFERRED_RELEASE_KEY = "container_qualification_deferred_release"
 # Match the provider registry's allowance when comparing the two clocks.
 CONTAINER_CLOCK_SKEW = timedelta(seconds=3)
+CONTAINER_CANARY_RETIRE_SECONDS = 80
+CONTAINER_ACTOR_SAMPLE_MAX_GAP = timedelta(seconds=8)
+CONTAINER_ACTOR_MISSING_WINDOW = timedelta(seconds=30)
 _QUALIFICATION_EVIDENCE = TypeAdapter(ContainerQualificationEvidence)
+_QUALIFICATION_ATTEMPT = TypeAdapter(ContainerQualificationAttempt)
 
 
 async def container_actor_evidence(
@@ -52,13 +56,42 @@ async def container_actor_evidence(
     if job_id is not None:
         statement = statement.where(pin.canary_job_id == job_id, pin.canary_lease_token == lease_token)
     envelope = await db.scalar(statement.order_by(pin.container_reserved_at.desc(), pin.worker_id).limit(1))
-    if not envelope:
-        return None
+    diagnostic = _actor_evidence(envelope, qualification=qualification) if envelope else {}
+    return _QUALIFICATION_EVIDENCE.validate_python(diagnostic) if diagnostic else None
+
+
+def _actor_evidence(envelope: dict, *, qualification: bool) -> dict:
     diagnostic = dict(envelope.get("guest_diagnostic") or {}) if qualification else {}
     for key in ("provider_terminal_state", "provider_exit_code", "provider_observation"):
         if key in envelope:
             diagnostic[key] = envelope[key]
-    return _QUALIFICATION_EVIDENCE.validate_python(diagnostic) if diagnostic else None
+    return diagnostic
+
+
+async def container_qualification_attempts(
+    db: AsyncSession, installation_id: UUID, *, job_id: UUID | None = None,
+) -> list[ContainerQualificationAttempt]:
+    pin = CloudflareWorkerReservation
+    scope = select(pin.canary_job_id).where(
+        pin.installation_id == installation_id, pin.scope == CONTAINERS_SCOPE,
+        pin.canary_job_id.is_not(None), pin.container_reserved_at.is_not(None),
+    )
+    if job_id is None:
+        latest = scope.order_by(pin.container_reserved_at.desc(), pin.worker_id).limit(1).correlate(None).scalar_subquery()
+        job_filter = pin.canary_job_id == latest
+    else:
+        job_filter = pin.canary_job_id == job_id
+    envelopes = await db.scalars(select(pin.container_envelope).where(
+        pin.installation_id == installation_id, pin.scope == CONTAINERS_SCOPE,
+        pin.container_reserved_at.is_not(None), job_filter,
+    ).order_by(pin.container_reserved_at, pin.worker_id).limit(2))
+    return [
+        _QUALIFICATION_ATTEMPT.validate_python({
+            **_actor_evidence(envelope, qualification=True), "attempt": attempt,
+            **({"retry_reason": envelope["canary_retry_reason"]} if "canary_retry_reason" in envelope else {}),
+        })
+        for attempt, envelope in enumerate(envelopes, start=1) if envelope is not None
+    ]
 
 
 def unresolved_container_reservation():

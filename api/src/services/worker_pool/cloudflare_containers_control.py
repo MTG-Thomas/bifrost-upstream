@@ -15,7 +15,12 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.models import ContainerActorObservation, ContainerDestroyReason
+from shared.models import (
+    ContainerActorObservation,
+    ContainerDestroyReason,
+    ContainerStartErrorName,
+    ContainerStartObservation,
+)
 from src.core.database import get_db_context
 from src.models.orm.cloudflare_capacity import (
     CloudflareCapacityScope,
@@ -30,7 +35,7 @@ from src.models.orm.work_dispatches import WorkDispatch
 from src.services.worker_pool.cloudflare_admission import cloudflare_claim_allowed
 from src.services.worker_pool.cloudflare_containers_auth import request_container_control
 from src.services.worker_pool.cloudflare_containers_policy import (
-    CONTAINER_CLOCK_SKEW, CONTAINERS_SCOPE, container_provider_pin,
+    CONTAINER_ACTOR_SAMPLE_MAX_GAP, CONTAINER_CLOCK_SKEW, CONTAINERS_SCOPE, container_provider_pin,
 )
 from src.services.worker_pool.cloudflare_containers_rest import ActorObserver, ActorReadback, ContainerStartUnverified, ContainersRest
 from src.services.worker_pool.cloudflare_containers_settlement import (
@@ -64,6 +69,49 @@ class DestroyReceipt(BaseModel):
     acknowledged: bool
 
 
+class NativeStartReceipt(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    outcome: Literal["returned", "rejected"]
+    requestedAt: int = Field(ge=0, le=253402300799000)
+    resultAt: int = Field(ge=0, le=253402300799000)
+    errorName: ContainerStartErrorName | None
+    stoppedWithoutRunning: bool | None = None
+
+    def observation(
+        self, reserved: datetime, start_deadline: datetime, now: datetime, image_ready_at: str | None,
+    ) -> ContainerStartObservation | None:
+        requested = datetime.fromtimestamp(self.requestedAt / 1000, UTC)
+        result = datetime.fromtimestamp(self.resultAt / 1000, UTC)
+        if (
+            not reserved - CONTAINER_CLOCK_SKEW <= requested <= start_deadline + CONTAINER_CLOCK_SKEW
+            or not requested <= result <= now + CONTAINER_CLOCK_SKEW
+            or (self.outcome == "returned") != (self.errorName is None)
+        ):
+            return None
+        category: Literal["transient", "configuration", "unknown"] | None = None
+        if self.errorName in ("TimeoutError", "NetworkError"):
+            category = "transient"
+        elif self.errorName in ("TypeError", "RangeError", "NotSupportedError", "SecurityError"):
+            category = "configuration"
+        elif self.errorName is not None:
+            category = "unknown"
+        delay = None
+        if image_ready_at is not None:
+            try:
+                delay = round((requested - datetime.fromisoformat(image_ready_at)).total_seconds() * 1000)
+            except (ValueError, TypeError, OverflowError):
+                image_ready_at = None
+        evidence: ContainerStartObservation = {
+            "requested_at": requested.isoformat(), "result_at": result.isoformat(),
+            "outcome": self.outcome, "error_name": self.errorName, "error_category": category,
+            "image_ready_at": image_ready_at, "ready_to_request_ms": delay,
+        }
+        if self.stoppedWithoutRunning is not None:
+            evidence["stopped_without_running"] = self.stoppedWithoutRunning
+        return evidence
+
+
 class Receipt(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -83,6 +131,7 @@ class Receipt(BaseModel):
     meterComplete: Literal[False] | None = None
     # This advisory payload must never invalidate a stop receipt.
     destroy: object = None
+    nativeStart: object = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +148,8 @@ class ContainerControlBinding:
         operation: Literal["start", "stop", "void", "observe-start", "close-absent", "close", "retire"],
         **payload: int | str,
     ) -> Receipt:
+        if operation in ("start", "stop"):
+            payload["observe_start_outcome"] = 1
         response = await request_container_control(
             http, self.endpoint, self.scope_key.get_secret_value(), self.control_key.get_secret_value(),
             operation=operation, pin=self.pin, now_ms=int(datetime.now(UTC).timestamp() * 1000), payload=payload,
@@ -160,7 +211,7 @@ async def load_container_control(db: AsyncSession, worker_id: UUID) -> Container
 
 def _terminal_cause(observation: ContainerActorObservation) -> Literal["bifrost-destroy", "provider", "unknown"]:
     stopped_at = observation["stopped_at"]
-    if stopped_at is None:
+    if stopped_at is None or observation["exit_code"] is None:
         return "unknown"
     if observation["exit_code"] != 137:
         return "provider"
@@ -176,7 +227,7 @@ def _terminal_cause(observation: ContainerActorObservation) -> Literal["bifrost-
 
 
 async def _record_actor_readback(
-    worker_id: UUID, instance_id: str, readback: ActorReadback | DestroyReceipt,
+    worker_id: UUID, instance_id: str, readback: ActorReadback | DestroyReceipt | NativeStartReceipt,
 ) -> None:
     # Readbacks remain evidence even when the settlement fence is pending
     # or its transaction rolls back. Never store provider response text.
@@ -208,7 +259,21 @@ async def _record_actor_readback(
         }
         if previous.get("destroy") is not None:
             observation["destroy"] = previous["destroy"]
+        if previous.get("native_start") is not None:
+            observation["native_start"] = previous["native_start"]
+        # A window can only grow from paced exact misses. A read failure or a
+        # gap larger than the sampler's maximum interval breaks continuity.
+        missing_since = journal.get("placement_missing_since")
+        missing_reads = journal.get("placement_missing_reads", 0)
         if isinstance(readback, ActorReadback):
+            if readback.result == "missing":
+                missing_reads += 1
+                last = observation["last_observed_at"]
+                if last is None or now - datetime.fromisoformat(last) > CONTAINER_ACTOR_SAMPLE_MAX_GAP:
+                    missing_since = None
+                missing_since = missing_since or stamp
+            else:
+                missing_since = None
             observation["first_observed_at"] = observation["first_observed_at"] or stamp
             observation["last_observed_at"] = stamp
             observation["get_count"] += 1
@@ -216,6 +281,30 @@ async def _record_actor_readback(
             if readback.result == "present":
                 observation.update(state=readback.state, started_at=readback.started_at,
                                    stopped_at=readback.stopped_at, exit_code=readback.exit_code)
+        elif isinstance(readback, NativeStartReceipt):
+            previous_start = observation.get("native_start")
+            if previous_start is not None and readback.stoppedWithoutRunning is None:
+                return
+            first_ready = previous_start["image_ready_at"] if previous_start else await db.scalar(select(CloudflareOwnedResource.provider_details["first_ready_at"].as_string()).where(
+                CloudflareOwnedResource.installation_id == current.installation_id,
+                CloudflareOwnedResource.scope == CONTAINERS_SCOPE,
+                CloudflareOwnedResource.kind == "container_image",
+                CloudflareOwnedResource.target_name == f"bifrost-{current.installation_id.hex}-r{current.deployment_revision}",
+                CloudflareOwnedResource.desired_revision == current.deployment_revision,
+                CloudflareOwnedResource.artifact_digest == current.container_release,
+                CloudflareOwnedResource.provider_version == journal["image_digest"],
+            ))
+            native = readback.observation(
+                current.container_reserved_at, datetime.fromisoformat(journal["start_deadline"]), now, first_ready,
+            )
+            if native is None:
+                return
+            if previous_start is not None:
+                if any(previous_start[key] != native[key] for key in ("outcome", "requested_at", "result_at", "error_name")):
+                    return
+                if previous_start.get("stopped_without_running") is False:
+                    native["stopped_without_running"] = False
+            observation["native_start"] = native
         elif "destroy" not in observation or not observation["destroy"]["acknowledged"]:
             requested = datetime.fromtimestamp(readback.requestedAt / 1000, UTC)
             if not current.container_reserved_at - CONTAINER_CLOCK_SKEW <= requested <= now + CONTAINER_CLOCK_SKEW:
@@ -235,15 +324,28 @@ async def _record_actor_readback(
             observation["terminal_cause"] = _terminal_cause(observation)
         current.container_envelope = {
             **journal, "provider_observation_instance_id": instance_id, "provider_observation": observation,
+            "placement_missing_since": missing_since, "placement_missing_reads": missing_reads,
         }
 
 
-async def _persist_actor_evidence(worker_id: UUID, instance_id: str, observation: ActorReadback | DestroyReceipt) -> None:
+async def _persist_actor_evidence(
+    worker_id: UUID, instance_id: str, observation: ActorReadback | DestroyReceipt | NativeStartReceipt,
+) -> None:
     try:
         async with asyncio.timeout(ACTOR_EVIDENCE_WRITE_SECONDS):
             await _record_actor_readback(worker_id, instance_id, observation)
-    except (SQLAlchemyError, TimeoutError) as exc:
+    except (SQLAlchemyError, OSError) as exc:
         logger.warning("Could not retain Container actor evidence (%s)", type(exc).__name__)
+
+
+async def record_native_start(worker_id: UUID, instance_id: str, payload: object) -> None:
+    if payload is None:
+        return
+    try:
+        receipt = NativeStartReceipt.model_validate(payload)
+    except ValidationError:
+        return
+    await _persist_actor_evidence(worker_id, instance_id, receipt)
 
 
 @asynccontextmanager
@@ -269,7 +371,7 @@ async def _completed_container_work(worker_id: UUID, execution_id: str) -> datet
                 Execution.completed_at.is_not(None),
                 exists().where(ExecutionWorkerClaim.worker_id == worker_id, ExecutionWorkerClaim.subject_id == subject_id),
             ))
-    except (SQLAlchemyError, TimeoutError) as exc:
+    except (SQLAlchemyError, OSError) as exc:
         logger.warning("Could not read Container workflow completion (%s)", type(exc).__name__)
         return None
 
@@ -333,6 +435,7 @@ async def reconcile_container_stop(
         if stopped.instance is None or stopped.status not in ("conflict", "pending"):
             raise ObservationPending("Container stop has no exact actor receipt")
         instance = stopped.instance
+        await record_native_start(worker_id, instance, stopped.nativeStart)
         if stopped.destroy is not None:
             try:
                 destroy = DestroyReceipt.model_validate(stopped.destroy)
@@ -484,4 +587,5 @@ async def start_container(http: httpx.AsyncClient, worker_id: UUID) -> Receipt |
         receipt = await binding.request(http, "start")
     if receipt.instance is None:
         raise ObservationPending("Cloudflare Container start lacks its actor identity")
+    await record_native_start(worker_id, receipt.instance, receipt.nativeStart)
     return receipt

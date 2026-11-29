@@ -73,6 +73,7 @@ function ContainerPlacementDetails({ evidence, label = "Container" }: {
 		? [placement.state, placement.exit_code]
 		: [evidence.provider_terminal_state, evidence.provider_exit_code];
 	const destroy = placement?.destroy;
+	const nativeStart = placement?.native_start;
 	return (
 		<>
 			{state != null && <div><dt className="text-muted-foreground">{label} Provider State</dt><dd>{state}{exitCode != null && ` (exit ${exitCode})`}</dd></div>}
@@ -89,6 +90,14 @@ function ContainerPlacementDetails({ evidence, label = "Container" }: {
 				<div><dt className="text-muted-foreground">{label} Terminal Cause</dt><dd>{({
 					"bifrost-destroy": "Bifrost Destroy", provider: "Provider-Reported Exit", unknown: "Unknown",
 				})[placement.terminal_cause]}</dd></div>
+			)}
+			{nativeStart && (
+				<>
+					<div><dt className="text-muted-foreground">{label} Native Start</dt><dd>{nativeStart.outcome}{nativeStart.error_name && ` (${nativeStart.error_name}, ${nativeStart.error_category})`}</dd></div>
+					<div><dt className="text-muted-foreground">{label} Start Requested At</dt><dd>{timestamp(nativeStart.requested_at)}</dd></div>
+					<div><dt className="text-muted-foreground">{label} Start Result At</dt><dd>{timestamp(nativeStart.result_at)}</dd></div>
+					{nativeStart.image_ready_at && <div><dt className="text-muted-foreground">{label} Image Ready At</dt><dd>{timestamp(nativeStart.image_ready_at)}{nativeStart.ready_to_request_ms != null && ` (${nativeStart.ready_to_request_ms} ms to start request)`}</dd></div>}
+				</>
 			)}
 			{destroy && (
 				<>
@@ -718,6 +727,7 @@ export function CloudflareCapacity() {
 	const [editing, setEditing] = useState(false);
 	const installation = data?.installation;
 	const qualification = data?.deployment?.container_qualification;
+	const [firstCanary, replacement] = data?.deployment?.container_qualification_attempts ?? [];
 	const jobId = acceptedJobId ?? data?.latest_job_id;
 	const job = observedJob?.id === jobId ? observedJob : undefined;
 	const instructions = job?.result?.instructions;
@@ -992,7 +1002,13 @@ export function CloudflareCapacity() {
 											<ContainerPlacementDetails evidence={qualification} />
 										</>
 									)}
-									<ContainerPlacementDetails evidence={data.deployment.container_workflow} label="Container Workflow" />
+									{firstCanary && replacement?.retry_reason && (
+									<>
+										<div><dt className="text-muted-foreground">Canary Retry Reason</dt><dd>{replacement.retry_reason === "transient-native-rejection" ? "Transient Native Start Rejection" : "Placement Never Visible"}</dd></div>
+										<ContainerPlacementDetails evidence={firstCanary} label="First Canary" />
+									</>
+								)}
+								<ContainerPlacementDetails evidence={data.deployment.container_workflow} label="Container Workflow" />
 									{data.deployment.revision != null && <div><dt className="text-muted-foreground">Ingress and Canary Evidence Revision</dt><dd>{data.deployment.revision}</dd></div>}
 									{installation.reachability_mode === "managed_tunnel" && (
 										<>

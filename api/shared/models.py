@@ -170,6 +170,24 @@ class ContainerDestroyObservation(TypedDict):
     acknowledged: bool
 
 
+ContainerStartErrorName = Literal[
+    "Error", "TypeError", "RangeError", "TimeoutError", "NetworkError", "AbortError",
+    "InvalidStateError", "NotSupportedError", "SecurityError", "QuotaExceededError", "Unknown",
+]
+ContainerCanaryRetryReason = Literal["transient-native-rejection", "placement-never-visible"]
+
+
+class ContainerStartObservation(TypedDict):
+    requested_at: str
+    result_at: str
+    outcome: Literal["returned", "rejected"]
+    error_name: ContainerStartErrorName | None
+    error_category: Literal["transient", "configuration", "unknown"] | None
+    image_ready_at: str | None
+    ready_to_request_ms: int | None
+    stopped_without_running: NotRequired[bool]
+
+
 class ContainerActorObservation(TypedDict):
     first_observed_at: str | None
     last_observed_at: str | None
@@ -179,6 +197,7 @@ class ContainerActorObservation(TypedDict):
     started_at: str | None
     stopped_at: str | None
     exit_code: int | None
+    native_start: NotRequired[ContainerStartObservation]
     destroy: NotRequired[ContainerDestroyObservation]
     terminal_cause: NotRequired[Literal["bifrost-destroy", "provider", "unknown"]]
 
@@ -208,6 +227,11 @@ class ContainerQualificationEvidence(ContainerPlacementEvidence, total=False):
     close_generation: int
 
 
+class ContainerQualificationAttempt(ContainerQualificationEvidence):
+    attempt: int
+    retry_reason: NotRequired[ContainerCanaryRetryReason]
+
+
 class CloudflareDeploymentEvidence(BaseModel):
     revision: int | None = None
     connector_session: Literal["unobserved", "waiting_for_projection", "connected", "disconnected"] | None = None
@@ -217,6 +241,7 @@ class CloudflareDeploymentEvidence(BaseModel):
     ingress_verified_at: datetime | None = None
     signed_canary_at: datetime | None = None
     container_qualification: ContainerQualificationEvidence | None = None
+    container_qualification_attempts: list[ContainerQualificationAttempt] = Field(default_factory=list)
     container_workflow: ContainerPlacementEvidence | None = None
     container_qualification_evidence_error: Literal["ValidationError"] | None = None
 

@@ -199,7 +199,7 @@ def current_container_application(installation: CloudflareInstallation, revision
 async def _probe_container_egress(
     db: AsyncSession, http: httpx.AsyncClient, *, installation_id: UUID, revision: int,
     release_digest: str, origin: str, probe_worker_id: UUID,
-    observe_actor: Callable[[str], None] | None = None,
+    observe_actor: Callable[[str, object], None] | None = None,
 ) -> ContainerEgressObservation | None:
     installation = await db.get(CloudflareInstallation, installation_id, populate_existing=True)
     scope = await db.get(CloudflareCapacityScope, (installation_id, CONTAINERS_SCOPE, revision), populate_existing=True)
@@ -245,7 +245,7 @@ async def _probe_container_egress(
         payload = await request_container_control(
             http, scope.endpoint, token, control_key, operation="egress-probe", pin=provider_pin,
             now_ms=int(observed_at.timestamp() * 1000),
-            payload={"nonce": nonce, "origin": origin, "release_digest": release_digest},
+            payload={"nonce": nonce, "origin": origin, "release_digest": release_digest, "observe_start_outcome": 1},
         )
     except (httpx.HTTPError, ValueError):
         return None
@@ -277,7 +277,7 @@ async def _probe_container_egress(
     )
 
 
-def _observe_pending_actor(payload: bytes, observe_actor: Callable[[str], None]) -> None:
+def _observe_pending_actor(payload: bytes, observe_actor: Callable[[str, object], None]) -> None:
     try:
         pending = json.loads(payload)
     except (ValueError, RecursionError):
@@ -285,13 +285,13 @@ def _observe_pending_actor(payload: bytes, observe_actor: Callable[[str], None])
     if isinstance(pending, dict) and pending.get("status") in ("pending", "observed"):
         actor = pending.get("instance")
         if isinstance(actor, str) and re.fullmatch(r"[a-f0-9]{64}", actor):
-            observe_actor(actor)
+            observe_actor(actor, pending.get("nativeStart"))
 
 
 async def verify_container_egress(
     db: AsyncSession, http: httpx.AsyncClient, *, installation_id: UUID, revision: int,
     release_digest: str, origin: str, probe_worker_id: UUID,
-    observe_actor: Callable[[str], None] | None = None,
+    observe_actor: Callable[[str, object], None] | None = None,
 ) -> VerifiedEgress | None:
     """Challenge the authenticated scope and independently witness signed control."""
     try:

@@ -5282,7 +5282,7 @@ async def create_installation(
     "stale-hash", "missing-pin", "solution-generation", "solution-version", "solution-outbound",
     "cross-org", "wrong-approval-owner", "tenant-owned-global-approval",
     "stale-egress", "different-provider-version", "overdue-account", "overdue-other-account",
-    "cold-canary", "stopped-unconfirmed", "scheduler-refusal", "scheduler-claim", "scheduler-grace-expired",
+    "cold-canary", "replacement-canary", "stopped-unconfirmed", "scheduler-refusal", "scheduler-claim", "scheduler-grace-expired",
     "changed-timeout", "changed-memory", "refresh-allowance",
 ])
 async def test_container_reservation_rejects_unreviewed_source_and_scope(
@@ -5447,7 +5447,7 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
         await db.flush()
         assert await reserve_container_canary(db, **args, **booking) == ContainerAdmissionRefused()
         return
-    if reason == "cold-canary":
+    if reason in ("cold-canary", "replacement-canary"):
         from src.services.worker_pool.cloudflare_containers_egress import verify_container_egress
         from src.worker.remote.container_egress import CONTAINER_EGRESS_DENIALS
         from src.worker.remote.protocol import nonce_digest
@@ -5458,6 +5458,7 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
         db.add(PlatformJob(
             id=job_id, job_type="capacity.cloudflare_enable", title="Container qualification",
             payload={"revision": 1}, status="running", lease_token=lease_token, lease_expires_at=now + timedelta(minutes=5),
+            started_at=now, timeout_seconds=900,
             resource_type="cloudflare_installation", resource_id=str(installation.id),
             requested_by_user_id=str(OPERATOR_ID), requested_by_name="fixture", requested_by_email="fixture@example.test",
         ))
@@ -5471,6 +5472,53 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
         worker = await db.get(ExecutionWorker, canary.worker_id)
         assert worker is not None and worker.state == "starting" and worker.reserved_for_dispatch_id is None
         assert await reserve_container_canary(db, **canary_args, job_id=job_id, lease_token=lease_token) is None
+
+        if reason == "replacement-canary":
+            from src.services.worker_pool.cloudflare_containers_policy import container_qualification_attempts
+
+            actor = "e" * 64
+            assert canary.container_envelope is not None
+            canary.container_stopped_at = worker.capacity_resource_deleted_at = now
+            worker.state = "retired"
+            canary.container_envelope = {
+                **canary.container_envelope, "settled_absent": True, "registry_closed_at": int(now.timestamp() * 1000),
+                "provider_instance_id": actor, "provider_observation_instance_id": actor,
+                "placement_missing_reads": 18, "placement_missing_since": (now - timedelta(seconds=35)).isoformat(),
+                "provider_observation": {
+                    "first_observed_at": (now - timedelta(seconds=35)).isoformat(), "last_observed_at": now.isoformat(),
+                    "get_count": 18, "last_result": "missing", "state": None, "started_at": None,
+                    "stopped_at": None, "exit_code": None, "native_start": {
+                        "outcome": "returned", "requested_at": (now - timedelta(seconds=36)).isoformat(),
+                        "result_at": (now - timedelta(seconds=36)).isoformat(), "error_name": None,
+                        "error_category": None, "image_ready_at": None, "ready_to_request_ms": None,
+                        "stopped_without_running": True,
+                    },
+                },
+            }
+            await db.flush()
+            booking = {"job_id": job_id, "lease_token": lease_token}
+            assert await reserve_container_canary(db, **canary_args, **booking) is None
+            job = await db.get(PlatformJob, job_id)
+            assert job is not None
+            job.started_at = now - timedelta(seconds=899)
+            await db.flush()
+            assert await reserve_container_canary(
+                db, **canary_args, **booking, replacement_for=canary.worker_id,
+            ) is None
+            job.started_at = now
+            await db.flush()
+            replacement = await reserve_container_canary(
+                db, **canary_args, **booking, replacement_for=canary.worker_id,
+            )
+            assert isinstance(replacement, CloudflareWorkerReservation) and replacement.worker_id != canary.worker_id
+            assert await reserve_container_canary(
+                db, **canary_args, **booking, replacement_for=replacement.worker_id,
+            ) is None
+            attempts = await container_qualification_attempts(db, installation.id, job_id=job_id)
+            assert [item["attempt"] for item in attempts] == [1, 2]
+            assert attempts[1]["retry_reason"] == "placement-never-visible"
+            assert attempts[0]["provider_observation"]["native_start"]["outcome"] == "returned"
+            return
 
         async def provider(request):
             assert request.url.path == "/v1/egress-probe"
@@ -5587,6 +5635,16 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
         assert claim is not None and claim.subject_id == run_id and claim.workflow_slot is None
         assert await claims.claim_next(primary_id, fits_bytes=512, budget_bytes=512) is None
         assert await claims.claim_next(worker.id, fits_bytes=512, budget_bytes=512) is None
+        if reason == "scheduler-claim":
+            completed_work = cloudflare_containers_control._completed_container_work
+            assert await completed_work(worker.id, str(run_id)) is None
+            completion = datetime.now(UTC)
+            execution.completed_at = completion
+            await db.flush()
+            assert await completed_work(worker.id, str(run_id)) == completion
+            assert await completed_work(primary_id, str(run_id)) is None
+            assert await completed_work(worker.id, "invalid-execution") is None
+            execution.completed_at = None
         if not refuse:
             worker.state = "draining"
             worker.active_runs = 1

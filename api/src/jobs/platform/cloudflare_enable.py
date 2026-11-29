@@ -9,7 +9,7 @@ from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from shared.models import CloudflareCapacityPolicy
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -67,7 +67,11 @@ from src.services.worker_pool import cloudflare_tunnel
 from src.services.worker_pool.cloudflare_admission import PrimaryPool, joint_container_readiness
 from src.services.worker_pool.cloudflare_canary import CANARY_DEADLINE_SECONDS, canary_session_failure, run_workers_canary
 from src.services.worker_pool.cloudflare_containers_admission import ContainerAdmissionRefused, reserve_container_canary
-from src.services.worker_pool.cloudflare_containers_control import observe_qualifying_container, reconcile_container_stop
+from src.services.worker_pool.cloudflare_containers_control import (
+    observe_qualifying_container,
+    reconcile_container_stop,
+    record_native_start,
+)
 from src.services.worker_pool.cloudflare_containers_egress import (
     EGRESS_PROOF_MAX_AGE,
     EGRESS_REFRESH_KEY,
@@ -84,12 +88,14 @@ from src.services.worker_pool.cloudflare_containers_egress import (
     verify_container_egress,
 )
 from src.services.worker_pool.cloudflare_containers_policy import (
+    CONTAINER_CANARY_RETIRE_SECONDS,
     CONTAINERS_QUALIFICATION_DEFERRED,
     CONTAINERS_SCOPE,
     QUALIFICATION_DEFERRED_KEY,
     QUALIFICATION_DEFERRED_RELEASE_KEY,
     ContainersPolicy,
     container_actor_evidence,
+    container_qualification_attempts,
     fleet_envelope,
     qualification_deferred,
 )
@@ -652,7 +658,7 @@ async def _qualify_container_revision(
         # A declined start may have a 15 s start window and a 60 s independent
         # boot observation window. No DB locks span a placement settling wait.
         try:
-            async with timeout(80):
+            async with timeout(CONTAINER_CANARY_RETIRE_SECONDS):
                 while True:
                     try:
                         if await reconcile_container_stop(http, adapter, management_token, worker_id):
@@ -692,78 +698,104 @@ async def _qualify_container_revision(
         if refresh:
             return None
         raise PlatformJobRequiresAction("Verify Cloudflare Containers Readiness", {"code": "CF_CONTAINERS_UNVERIFIED"})
-    verified = None
-    failure = None
-    mismatch = False
-    retirement_failure = None
-    next_actor_read = 0.0
+    async def qualify_one(
+        reserved: CloudflareWorkerReservation,
+    ) -> tuple[VerifiedEgress | None, CanaryFailure | None, bool, PlatformJobFailure | None]:
+        verified = None
+        failure = None
+        mismatch = False
+        retirement_failure = None
+        next_actor_read = 0.0
+        native_receipts: set[str] = set()
 
-    async def observe_actor(instance_id: str) -> None:
-        nonlocal next_actor_read
-        now = monotonic()
-        if now < next_actor_read:
-            return
-        next_actor_read = now + 2
+        async def observe_actor(instance_id: str, native: object) -> None:
+            nonlocal next_actor_read
+            if native is not None and instance_id not in native_receipts:
+                native_receipts.add(instance_id)
+                await record_native_start(reserved.worker_id, instance_id, native)
+            now = monotonic()
+            if now < next_actor_read:
+                return
+            next_actor_read = now + 2
+            try:
+                async with timeout(2):
+                    await observe_qualifying_container(adapter, management_token, reserved.worker_id, instance_id)
+            except (ObservationPending, CloudflareRestUnavailable, httpx.TransportError, OwnershipConflict,
+                    CloudflareManagementDenied, SQLAlchemyError, OSError):
+                pass  # The diagnostic read cannot attest readiness or settle the actor.
+
         try:
-            async with timeout(2):
-                await observe_qualifying_container(adapter, management_token, reserved.worker_id, instance_id)
-        except (ObservationPending, CloudflareRestUnavailable, httpx.TransportError, OwnershipConflict,
-                CloudflareManagementDenied, SQLAlchemyError, TimeoutError):
-            pass  # The diagnostic read cannot attest readiness or settle the actor.
-
-    try:
-        async with timeout(CANARY_DEADLINE_SECONDS):
-            while verified is None:
-                pending_actors: list[str] = []
-                async with get_db_context() as db:
-                    verified = await verify_container_egress(
-                        db, http, installation_id=payload.installation_id, revision=payload.revision,
-                        release_digest=release.digest, origin=origin, probe_worker_id=reserved.worker_id,
-                        observe_actor=pending_actors.append,
-                    )
+            async with timeout(CANARY_DEADLINE_SECONDS):
+                while verified is None:
+                    pending_actors: list[tuple[str, object]] = []
+                    async with get_db_context() as db:
+                        verified = await verify_container_egress(
+                            db, http, installation_id=payload.installation_id, revision=payload.revision,
+                            release_digest=release.digest, origin=origin, probe_worker_id=reserved.worker_id,
+                            observe_actor=lambda actor, native: pending_actors.append((actor, native)),
+                        )
+                        if verified is None:
+                            witness = (await db.execute(select(
+                                ExecutionWorker.remote_session_generation, PlatformJob.result,
+                            ).select_from(ExecutionWorker).join(PlatformJob, PlatformJob.id == context.job_id).where(
+                                ExecutionWorker.id == reserved.worker_id,
+                                PlatformJob.lease_token == context.lease_token,
+                            ))).one_or_none()
+                            if witness is not None:
+                                failure = canary_session_failure(witness.result or {}, reserved.worker_id,
+                                                                 witness.remote_session_generation)
+                                if failure is not None and (failure.stage, failure.error_class) not in {
+                                    ("launcher", "connection_lost"), ("proof", "unavailable"),
+                                }:
+                                    break
+                    # The passive management read uses its own database
+                    # checkout after the qualification transaction exits.
+                    for instance_id, native in pending_actors:
+                        await observe_actor(instance_id, native)
                     if verified is None:
-                        witness = (await db.execute(select(
-                            ExecutionWorker.remote_session_generation, PlatformJob.result,
-                        ).select_from(ExecutionWorker).join(PlatformJob, PlatformJob.id == context.job_id).where(
-                            ExecutionWorker.id == reserved.worker_id,
-                            PlatformJob.lease_token == context.lease_token,
-                        ))).one_or_none()
-                        if witness is not None:
-                            failure = canary_session_failure(witness.result or {}, reserved.worker_id,
-                                                             witness.remote_session_generation)
-                            if failure is not None and (failure.stage, failure.error_class) not in {
-                                ("launcher", "connection_lost"), ("proof", "unavailable"),
-                            }:
-                                break
-                # The passive management read uses its own database
-                # checkout after the qualification transaction exits.
-                for instance_id in pending_actors:
-                    await observe_actor(instance_id)
-                if verified is None:
-                    await sleep(0.5)
-    except TimeoutError:
-        failure = failure or CanaryFailure("ack", "timeout")
-    except ContainerEgressMismatch:
-        mismatch = True
-    finally:
-        if (mismatch and refresh) or (recovering_deferred and verified is None):
-            async with get_db_context() as db:
-                installation = await _locked_current(db, context, payload)
-                if installation is not None:
-                    installation.admitted_revision = installation.containers_ready_revision = None
-                    installation.containers_release_digest = None
-                    evidence = dict(installation.deployment_evidence or {})
-                    evidence.pop(QUALIFICATION_DEFERRED_KEY, None)
-                    evidence.pop(QUALIFICATION_DEFERRED_RELEASE_KEY, None)
-                    installation.deployment_evidence = evidence
-                    wake_pool_workers_after_commit(db, WAKE_CLOUDFLARE_CAPACITY)
-        try:
-            await retire(reserved.worker_id)
-        except PlatformJobFailure as exc:
-            if not refresh and not mismatch:
-                if verified is None:
-                    raise
-                retirement_failure = exc
+                        await sleep(0.5)
+        except TimeoutError:
+            failure = failure or CanaryFailure("ack", "timeout")
+        except ContainerEgressMismatch:
+            mismatch = True
+        finally:
+            if (mismatch and refresh) or (recovering_deferred and verified is None):
+                async with get_db_context() as db:
+                    installation = await _locked_current(db, context, payload)
+                    if installation is not None:
+                        installation.admitted_revision = installation.containers_ready_revision = None
+                        installation.containers_release_digest = None
+                        evidence = dict(installation.deployment_evidence or {})
+                        evidence.pop(QUALIFICATION_DEFERRED_KEY, None)
+                        evidence.pop(QUALIFICATION_DEFERRED_RELEASE_KEY, None)
+                        installation.deployment_evidence = evidence
+                        wake_pool_workers_after_commit(db, WAKE_CLOUDFLARE_CAPACITY)
+            try:
+                await retire(reserved.worker_id)
+            except PlatformJobFailure as exc:
+                if not refresh and not mismatch:
+                    if verified is None:
+                        raise
+                    retirement_failure = exc
+        return verified, failure, mismatch, retirement_failure
+
+    verified, failure, mismatch, retirement_failure = await qualify_one(reserved)
+    if (
+        verified is None and not mismatch and not refresh and not recovering_deferred
+        and failure == CanaryFailure("ack", "timeout")
+    ):
+        # qualify_one has settled and retired the first actor. Admission
+        # checks that receipt and the exact evidence under the same job lock
+        # as the two-canary ceiling and the replacement's spend reservation.
+        async with get_db_context() as db:
+            replacement = await reserve_container_canary(
+                db, installation_id=payload.installation_id, controller_id=context.job_id,
+                job_id=context.job_id, lease_token=context.lease_token, release=release,
+                replacement_for=reserved.worker_id,
+            )
+        if isinstance(replacement, CloudflareWorkerReservation):
+            await context.report("Qualifying Replacement Cloudflare Container")
+            verified, failure, mismatch, retirement_failure = await qualify_one(replacement)
     if verified is None:
         if refresh and not mismatch:
             async with get_db_context() as db:
@@ -925,6 +957,9 @@ async def _deploy_container_launcher(
         prepared = await registry.copy(
             token, intent, release, previously_sent=previously_sent, hold_lease=hold_image_lease,
         )
+        image_ready_at = datetime.now(UTC)
+    else:
+        image_ready_at = None
 
     async with get_db_context() as db:
         await _hold_installation_lease(db, context, payload.installation_id)
@@ -940,7 +975,9 @@ async def _deploy_container_launcher(
             image.provider_id = prepared.provider_id
             image.provider_version = prepared.provider_version
             image.state = "present"
-            image.observed_at = datetime.now(UTC)
+            assert image_ready_at is not None
+            image.observed_at = image_ready_at
+            image.provider_details = {**image.provider_details, "first_ready_at": image_ready_at.isoformat()}
         # Commit any exact image receipt even if the desired state changed.
         # There is no authority to journal a launcher for a superseded job.
         row = await _locked_current(db, context, payload)
@@ -1229,11 +1266,15 @@ async def _enable(
                 evidence = await container_actor_evidence(
                     db, payload.installation_id, job_id=context.job_id, lease_token=context.lease_token,
                 )
-        except Exception as exc:  # noqa: BLE001 - evidence cannot replace the verdict
+                attempts = await container_qualification_attempts(db, payload.installation_id, job_id=context.job_id)
+        except (SQLAlchemyError, OSError, ValidationError) as exc:
             # The durable verdict has already been decided. Keep evidence
             # failure separate from that verdict and omit exception details.
             return {"container_qualification_evidence_error": type(exc).__name__}
-        return {"container_qualification": evidence} if evidence is not None else {}
+        return {
+            **({"container_qualification": evidence} if evidence is not None else {}),
+            **({"container_qualification_attempts": attempts} if attempts else {}),
+        }
 
     try:
         release = load_workers_release()

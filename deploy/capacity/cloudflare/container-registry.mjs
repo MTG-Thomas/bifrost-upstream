@@ -499,7 +499,7 @@ export class ContainerInstanceLifecycle {
         return this.ctx.blockConcurrencyWhile(async () => {
             const prepared = await this.registry.reserveForStart(pin, this.instance);
             if (prepared.status !== "reserved") return prepared;
-            const ticket = await this.ctx.storage.get("start-ticket");
+            let ticket = await this.ctx.storage.get("start-ticket");
             if (ticket && (ticket.uid !== pin.uid || ticket.deadline !== pin.deadline)) return { status: "conflict" };
             if (ticket?.destroyed) return { status: "closed" };
             if (!ticket && this.ctx.container.running) return { status: "conflict" };
@@ -508,12 +508,14 @@ export class ContainerInstanceLifecycle {
                 // Install the exact HTTPS intercept before crossing the launch fence.
                 await this.ctx.container.interceptOutboundHttps(new URL(this.origin).hostname, this.intercept);
                 await this.#scheduleAlarm(pin.deadline);
-                await this.ctx.storage.put("start-ticket", { uid: pin.uid, deadline: pin.deadline });
+                ticket = { uid: pin.uid, deadline: pin.deadline };
+                await this.ctx.storage.put("start-ticket", ticket);
             }
             const now = Date.now();
-            if (now >= pin.startDeadline) return { status: "pending" };
+            const replay = ticket?.nativeStart ? { nativeStart: ticket.nativeStart } : {};
+            if (now >= pin.startDeadline) return { status: "pending", ...replay };
             const authority = await this.registry.authorizeStart(pin.uid, this.instance, now, pin.deadline);
-            if (authority.status !== "authorized") return authority;
+            if (authority.status !== "authorized") return { ...authority, ...replay };
             const env = {
                 BIFROST_WORKER_FORM: "external", BIFROST_WORKER_INCARNATION_ID: pin.worker,
                 BIFROST_WORKER_RESOURCE_UID: pin.uid, BIFROST_WORKER_CONTROL_SECRET: controlKey,
@@ -522,14 +524,24 @@ export class ContainerInstanceLifecycle {
                 BIFROST_CONTAINER_IDLE_SECONDS: String(this.idleMs / 1000),
             };
             if (probeNonce !== null) env.BIFROST_CONTAINER_PROBE_NONCE = probeNonce;
+            const requestedAt = Date.now();
+            let errorName = null;
             try {
-                this.ctx.container.start({ image, instance: pin.instance, env, enableInternet: false });
-            } catch {
-                // A throw does not prove absence. Reconcile the durable fence.
-                return { status: "pending" };
+                await this.ctx.container.start({ image, instance: pin.instance, env, enableInternet: false });
+            } catch (error) {
+                // Preserve only the bounded name. A rejection does not prove absence.
+                const name = error?.name;
+                errorName = ["Error", "TypeError", "RangeError", "TimeoutError", "NetworkError",
+                    "AbortError", "InvalidStateError", "NotSupportedError", "SecurityError", "QuotaExceededError"]
+                    .includes(name) ? name : "Unknown";
             }
-            await this.#armProviderInactivity(pin.deadline);
-            return { status: "pending" };
+            const nativeStart = {
+                outcome: errorName === null ? "returned" : "rejected",
+                requestedAt, resultAt: Math.max(requestedAt, Date.now()), errorName,
+            };
+            await this.ctx.storage.put("start-ticket", { ...ticket, nativeStart });
+            if (errorName === null) await this.#armProviderInactivity(pin.deadline);
+            return { status: "pending", nativeStart };
         });
     }
 
@@ -568,7 +580,11 @@ export class ContainerInstanceLifecycle {
             if (!ticket || ticket.uid !== uid) return { status: "conflict" };
             const wantsEvidence = ["canary-retired", "workflow-complete", "disable", "deadline", "drain"].includes(reason);
             const destroy = await this.#destroy(ticket, wantsEvidence ? reason : "drain", workCompletedAt);
-            return wantsEvidence && destroy ? { status: "pending", destroy } : { status: "pending" };
+            return {
+                status: "pending",
+                ...(wantsEvidence && destroy ? { destroy } : {}),
+                ...(ticket.nativeStart ? { nativeStart: { ...ticket.nativeStart, stoppedWithoutRunning: !destroy } } : {}),
+            };
         });
     }
 

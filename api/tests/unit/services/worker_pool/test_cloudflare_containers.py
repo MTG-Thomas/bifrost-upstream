@@ -52,6 +52,7 @@ from src.services.worker_pool.cloudflare_containers_release import (
     verify_containers_release,
 )
 from src.services.worker_pool.cloudflare_containers_rest import (
+    ActorReadback,
     ContainerRegistry,
     ContainersRest,
 )
@@ -697,7 +698,7 @@ async def test_owned_egress_probe_challenges_scope_and_requires_api_witness(case
     else:
         assert proof is None
     if case == "pending-actor":
-        observe_actor.assert_called_once_with("e" * 64)
+        observe_actor.assert_called_once_with("e" * 64, None)
     else:
         observe_actor.assert_not_called()
 
@@ -1202,8 +1203,6 @@ async def test_exact_actor_failure_before_start(observed_container, state, repor
 
 @pytest.mark.asyncio
 async def test_destroy_evidence_and_provider_readback_merge_for_the_same_actor(monkeypatch) -> None:
-    from src.services.worker_pool.cloudflare_containers_rest import ActorReadback
-
     requested = datetime(2026, 11, 29, 4, 44, 15, 500000, tzinfo=UTC)
     completed = requested - timedelta(seconds=1)
     stopped = requested + timedelta(milliseconds=700)
@@ -1248,6 +1247,7 @@ async def test_destroy_evidence_and_provider_readback_merge_for_the_same_actor(m
     (-1, 137, True, "unknown"),
     (31, 137, True, "unknown"),
     (1, 0, True, "provider"),
+    (1, None, True, "unknown"),
 ])
 def test_terminal_attribution_requires_an_acknowledged_nearby_destroy(
     seconds_after_destroy, exit_code, acknowledged, expected,
@@ -1288,6 +1288,171 @@ async def test_saturated_evidence_pool_preserves_unavailable_actor_result(observ
     assert raised.value is error
     assert entered.is_set()
     assert "Could not retain Container actor evidence (TimeoutError)" in caplog.text
+
+
+
+@pytest.mark.parametrize(("blocker", "expected"), [
+    (None, "placement-never-visible"), ("transient", "transient-native-rejection"),
+    ("no-native-result", None), ("configuration", None), ("short-window", None),
+    ("contradictory-read", None), ("destroy", None), ("running-at-stop", None), ("hello", None),
+    ("ack", None), ("started", None), ("terminal-without-start", None), ("no-closure", None),
+    ("not-retired", None), ("wrong-actor", None),
+])
+def test_enable_replacement_requires_fenced_never_started_evidence(blocker, expected):
+    now = datetime.now(UTC)
+    earlier = now - timedelta(seconds=30)
+    actor = "e" * 64
+    observation = {
+        "last_result": "missing", "last_observed_at": now.isoformat(), "get_count": 16,
+        "native_start": {"outcome": "returned", "result_at": earlier.isoformat(), "stopped_without_running": True},
+    }
+    envelope = {
+        "settled_absent": True,
+        "registry_closed_at": 1,
+        "provider_instance_id": actor,
+        "provider_observation_instance_id": actor,
+        "provider_observation": observation,
+        "placement_missing_since": earlier.isoformat(),
+        "placement_missing_reads": 16,
+    }
+    pin = CloudflareWorkerReservation(container_envelope=envelope, container_stopped_at=now)
+    worker = ExecutionWorker(state="retired", remote_hello_sequence=0, remote_session_generation=0,
+                             capacity_resource_deleted_at=now)
+    if blocker == "transient":
+        observation["native_start"].update(outcome="rejected", error_category="transient")
+        envelope.pop("placement_missing_since")
+    elif blocker == "configuration":
+        observation["native_start"].update(outcome="rejected", error_category="configuration")
+    elif blocker == "no-native-result":
+        observation.pop("native_start")
+    elif blocker == "short-window":
+        envelope["placement_missing_since"] = (earlier + timedelta(seconds=1)).isoformat()
+    elif blocker == "contradictory-read":
+        envelope["placement_missing_reads"] -= 1
+    elif blocker == "destroy":
+        observation["destroy"] = {"acknowledged": True}
+    elif blocker == "running-at-stop":
+        observation["native_start"]["stopped_without_running"] = False
+    elif blocker == "hello":
+        worker.remote_hello_sequence = 1
+    elif blocker == "ack":
+        pin.canary_ack_at = now
+    elif blocker == "started":
+        observation["started_at"] = earlier.isoformat()
+    elif blocker == "terminal-without-start":
+        envelope["provider_terminal_state"] = "failed"
+    elif blocker == "no-closure":
+        envelope.pop("registry_closed_at")
+    elif blocker == "not-retired":
+        worker.capacity_resource_deleted_at = None
+    elif blocker == "wrong-actor":
+        envelope["provider_observation_instance_id"] = "f" * 64
+    assert cloudflare_containers_admission.container_canary_replacement_reason(pin, worker) == expected
+
+
+@pytest.mark.asyncio
+async def test_native_start_matches_exact_image_timestamp_and_replays_stop_observation(monkeypatch):
+    control = cloudflare_containers_control
+    now = datetime(2026, 11, 29, 20, 0, tzinfo=UTC)
+    created = now - timedelta(seconds=9)
+    reserved = now - timedelta(seconds=2)
+    worker = uuid4()
+    pin = CloudflareWorkerReservation(
+        worker_id=worker, installation_id=uuid4(), container_reserved_at=reserved,
+        deployment_revision=1, container_release="a" * 64,
+        container_envelope={"image_digest": "sha256:" + "f" * 64,
+                            "start_deadline": (now + timedelta(seconds=13)).isoformat()},
+    )
+    db = SimpleNamespace(get=AsyncMock(return_value=pin), scalar=AsyncMock(
+        side_effect=[now, created.isoformat(), now, now, now + timedelta(seconds=9)],
+    ))
+
+    @asynccontextmanager
+    async def database():
+        yield db
+
+    monkeypatch.setattr(control, "get_db_context", database)
+    actor = "e" * 64
+    start_ms = int(reserved.timestamp() * 1000)
+    receipt = {"outcome": "rejected", "requestedAt": start_ms, "resultAt": start_ms + 1, "errorName": "TimeoutError"}
+    await control.record_native_start(worker, actor, receipt)
+    await control.record_native_start(worker, actor, {**receipt, "stoppedWithoutRunning": True})
+    await control._record_actor_readback(worker, actor, ActorReadback("missing"))
+    await control._record_actor_readback(worker, actor, ActorReadback("missing"))
+    assert pin.container_envelope["provider_observation"]["native_start"] == {
+        "outcome": "rejected", "requested_at": reserved.isoformat(),
+        "result_at": (reserved + timedelta(milliseconds=1)).isoformat(),
+        "error_name": "TimeoutError", "error_category": "transient",
+        "image_ready_at": created.isoformat(), "ready_to_request_ms": 7000, "stopped_without_running": True,
+    }
+    assert pin.container_envelope["placement_missing_reads"] == 2
+    assert pin.container_envelope["placement_missing_since"] == (now + timedelta(seconds=9)).isoformat()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("expired", "disabling", "canary", "work", "expected"), [
+    (True, True, True, True, "deadline"),
+    (False, True, True, True, "disable"),
+    (False, False, True, False, "canary-retired"),
+    (False, False, False, True, "workflow-complete"),
+    (False, False, False, False, "drain"),
+])
+async def test_reconcile_stop_selects_reason_and_ignores_invalid_destroy_evidence(
+    monkeypatch, expired, disabling, canary, work, expected,
+):
+    control = cloudflare_containers_control
+    now = datetime.now(UTC)
+    completed = now - timedelta(seconds=1)
+    worker = ExecutionWorker(id=uuid4(), remote_hello_sequence=0)
+    execution = str(uuid4())
+    pin = CloudflareWorkerReservation(
+        worker_id=worker.id, canary_job_id=uuid4() if canary else None,
+        canary_ack_at=completed if canary and work else None,
+        container_envelope={"execution_id": execution}, container_reserved_at=now - timedelta(seconds=30),
+    )
+    request = AsyncMock(side_effect=[
+        control.Receipt(status="pending", instance="e" * 64, destroy={"reason": "secret text"}),
+        control.Receipt(status="pending"),
+        control.Receipt(status="pending"),
+    ])
+    timestamp = int(now.timestamp() * 1000)
+    binding = SimpleNamespace(
+        pin={"uid": uuid4().hex, "startDeadline": timestamp - 10_000,
+             "deadline": timestamp - 1000 if expired else timestamp + 120_000},
+        request=request, application=None, prepared_image="fixture",
+    )
+    db = SimpleNamespace(get=AsyncMock(side_effect=[pin, worker]))
+
+    @asynccontextmanager
+    async def database():
+        yield db
+
+    monkeypatch.setattr(control, "get_db_context", database)
+    monkeypatch.setattr(control, "load_container_control", AsyncMock(return_value=binding))
+    completion = AsyncMock(return_value=completed if work else None)
+    monkeypatch.setattr(control, "_completed_container_work", completion)
+    persist = AsyncMock()
+    monkeypatch.setattr(control, "_persist_actor_evidence", persist)
+    adapter = SimpleNamespace(observe_instance_outcome=AsyncMock(return_value=None))
+    assert not await control.reconcile_container_stop(None, adapter, TOKEN, worker.id, disabling=disabling)
+    assert request.await_args_list[0].args == (None, "stop")
+    assert request.await_args_list[0].kwargs == {
+        "reason": expected, **({"work_completed_at": int(completed.timestamp() * 1000)} if work else {}),
+    }
+    assert completion.await_count == int(not canary)
+    persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_actor_observation_dns_failure_is_advisory(monkeypatch, caplog):
+    from socket import gaierror
+
+    control = cloudflare_containers_control
+    monkeypatch.setattr(control, "_record_actor_readback", AsyncMock(side_effect=gaierror("private resolver detail")))
+    async with control._capture_actor_readback(uuid4(), "e" * 64) as observe:
+        observe(ActorReadback("missing"))
+    assert "Could not retain Container actor evidence (gaierror)" in caplog.text
+    assert "private resolver detail" not in caplog.text
 
 
 @pytest.mark.asyncio

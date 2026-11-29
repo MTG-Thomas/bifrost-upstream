@@ -58,6 +58,7 @@ from src.services.worker_pool.cloudflare_containers_policy import (
     ContainersPolicy,
     container_deadline_sql,
     container_actor_evidence,
+    container_qualification_attempts,
     qualification_deferred,
 )
 from src.services.worker_pool.cloudflare_provisioning import ObservationCheck, OwnershipCheck, OwnershipResource
@@ -364,6 +365,7 @@ async def deployment_evidence(db: AsyncSession, installation: CloudflareInstalla
     if installation.containers_policy.get("enabled") is True:
         try:
             evidence.container_qualification = await container_actor_evidence(db, installation.id)
+            evidence.container_qualification_attempts = await container_qualification_attempts(db, installation.id)
         except ValidationError as exc:
             evidence.container_qualification_evidence_error = "ValidationError"
             logger.warning("Cloudflare Container qualification evidence could not be read (%s)", type(exc).__name__)

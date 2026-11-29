@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
-from shared.models import CloudflareCapacityPolicy
+from shared.models import CloudflareCapacityPolicy, ContainerCanaryRetryReason
 from shared.version import get_version
 from sqlalchemy import String, case, cast, exists, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -39,6 +39,7 @@ from src.services.worker_pool.cloudflare_admission import (
     read_managed_worker_occupancy,
     workers_release_matches,
 )
+from src.services.worker_pool.cloudflare_canary import CANARY_DEADLINE_SECONDS
 from src.services.worker_pool.cloudflare_containers_egress import (
     EGRESS_PROOF_MAX_AGE,
     VerifiedEgress,
@@ -46,6 +47,8 @@ from src.services.worker_pool.cloudflare_containers_egress import (
     record_egress_refresh_failure,
 )
 from src.services.worker_pool.cloudflare_containers_policy import (
+    CONTAINER_ACTOR_MISSING_WINDOW,
+    CONTAINER_CANARY_RETIRE_SECONDS,
     CONTAINERS_CLEANUP_PENDING,
     CONTAINERS_QUALIFICATION_DEFERRED,
     CONTAINERS_SCOPE,
@@ -423,9 +426,43 @@ async def reserve_container(
     )
 
 
+def container_canary_replacement_reason(
+    pin: CloudflareWorkerReservation, worker: ExecutionWorker,
+) -> ContainerCanaryRetryReason | None:
+    envelope = pin.container_envelope or {}
+    actor = envelope.get("provider_instance_id")
+    if (
+        worker.state != "retired" or worker.capacity_resource_deleted_at is None
+        or worker.remote_hello_sequence != 0 or worker.remote_session_generation != 0
+        or pin.container_stopped_at is None or envelope.get("settled_absent") is not True
+        or type(envelope.get("registry_closed_at")) is not int
+        or pin.canary_ack_at is not None or pin.canary_sdk_generation is not None
+        or envelope.get("observed_started_at") is not None or envelope.get("provider_terminal_state") is not None
+        or actor is None or actor != envelope.get("provider_observation_instance_id")
+    ):
+        return None
+    observation = envelope.get("provider_observation") or {}
+    native = observation.get("native_start") or {}
+    if (
+        observation.get("last_result") != "missing" or observation.get("get_count", 0) == 0
+        or observation["get_count"] != envelope.get("placement_missing_reads")
+        or observation.get("state") is not None or observation.get("started_at") is not None
+        or native.get("stopped_without_running") is not True or observation.get("destroy") is not None
+    ):
+        return None
+    if native.get("outcome") == "rejected" and native.get("error_category") == "transient":
+        return "transient-native-rejection"
+    if native.get("outcome") != "returned" or envelope.get("placement_missing_since") is None:
+        return None
+    missing_since = max(datetime.fromisoformat(envelope["placement_missing_since"]), datetime.fromisoformat(native["result_at"]))
+    if datetime.fromisoformat(observation["last_observed_at"]) - missing_since >= CONTAINER_ACTOR_MISSING_WINDOW:
+        return "placement-never-visible"
+    return None
+
+
 async def reserve_container_canary(
     db: AsyncSession, *, installation_id: UUID, controller_id: UUID, release: VerifiedContainerRelease,
-    job_id: UUID, lease_token: UUID, refresh_primary: PrimaryPool | None = None,
+    job_id: UUID, lease_token: UUID, refresh_primary: PrimaryPool | None = None, replacement_for: UUID | None = None,
 ) -> CloudflareWorkerReservation | ContainerAdmissionRefused | None:
     """Book one bounded synthetic launch under the current qualification job."""
     job_revision = await db.scalar(select(PlatformJob.payload["revision"].as_integer()).where(
@@ -452,6 +489,33 @@ async def reserve_container_canary(
     ))
     if (attempts or 0) >= 2:
         return None
+    retry_reason = None
+    if replacement_for is not None or (attempts and refresh_primary is None):
+        job = await db.get(PlatformJob, job_id)
+        assert job is not None
+        if replacement_for is not None:
+            if (
+                attempts != 1 or refresh_primary is not None or job.job_type != "capacity.cloudflare_enable"
+                or job.started_at is None or capacity.now + timedelta(
+                    seconds=2 * CANARY_DEADLINE_SECONDS + CONTAINER_CANARY_RETIRE_SECONDS,
+                ) >= job.started_at + timedelta(seconds=job.timeout_seconds)
+            ):
+                return None
+            first = (await db.execute(select(CloudflareWorkerReservation, ExecutionWorker).join(
+                ExecutionWorker, ExecutionWorker.id == CloudflareWorkerReservation.worker_id,
+            ).where(
+                CloudflareWorkerReservation.worker_id == replacement_for,
+                CloudflareWorkerReservation.installation_id == installation_id,
+                CloudflareWorkerReservation.scope == CONTAINERS_SCOPE,
+                CloudflareWorkerReservation.deployment_revision == job_revision,
+                CloudflareWorkerReservation.container_release == release.digest,
+                CloudflareWorkerReservation.canary_job_id == job_id,
+                CloudflareWorkerReservation.canary_lease_token == lease_token,
+            ))).one_or_none()
+            if first is None or (retry_reason := container_canary_replacement_reason(*first)) is None:
+                return None
+        elif job.job_type == "capacity.cloudflare_enable":
+            return None
     if refresh_primary is not None:
         if (
             capacity.live_containers + 1 >= capacity.limits.installation_instances
@@ -480,6 +544,8 @@ async def reserve_container_canary(
         canary=(job_id, lease_token), qualification=refresh_primary is None,
     )
     if isinstance(reserved, CloudflareWorkerReservation) and refresh_primary is None:
+        if retry_reason is not None:
+            reserved.container_envelope = {**(reserved.container_envelope or {}), "canary_retry_reason": retry_reason}
         # Persist the next paid-start boundary before the canary can run,
         # even if this attempt loses its lease or cleanup never settles.
         record_egress_refresh_failure(capacity.installation, capacity.now, qualification=True)

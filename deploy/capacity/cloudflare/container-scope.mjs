@@ -149,18 +149,23 @@ export default {
             const actor = () => env.CONTAINER_INSTANCE.get(id);
             const instance = id.toString();
             const uid = pin.uid;
+            function startEvidence(receipt) {
+                if (data.observe_start_outcome === 1) return receipt;
+                const { nativeStart, ...original } = receipt;
+                return original;
+            }
             switch (operation) {
-                case "/v1/start": return Response.json(await actor().start(pin, controlKey));
+                case "/v1/start": return Response.json(startEvidence(await actor().start(pin, controlKey)));
                 case "/v1/egress-probe": {
                     const started = await actor().start(pin, controlKey, nonce);
                     if (started.status !== "pending" && started.status !== "observed") return Response.json(started);
-                    if (!await registry().meteredEgress(uid, instance)) return Response.json({...started, instance});
+                    if (!await registry().meteredEgress(uid, instance)) return Response.json(startEvidence({ ...started, instance }));
                     return Response.json({
                         nonce, worker_id: pin.worker, origin: env.CONTAINERS_ORIGIN,
                         revision: Number(env.CONTAINERS_REVISION), release_digest: env.CONTAINERS_RELEASE,
                     });
                 }
-                case "/v1/stop": return Response.json(await actor().stop(uid, data.reason, data.work_completed_at));
+                case "/v1/stop": return Response.json(startEvidence(await actor().stop(uid, data.reason, data.work_completed_at)));
                 case "/v1/void": return Response.json(await registry().voidUnstarted(pin, instance));
                 case "/v1/observe-start": return Response.json(await registry().observeStart(uid, instance, data.started_at));
                 case "/v1/close-absent": return Response.json(await actor().closeAbsent(uid, data.observed_absent_at));

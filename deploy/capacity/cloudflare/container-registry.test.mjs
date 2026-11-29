@@ -412,8 +412,9 @@ test("the instance lifecycle pins the intercept and launch options, then stops a
     assert.deepEqual(await controller().start(slot, "f".repeat(64), "n".repeat(43)), { status: "invalid" });
     assert.equal(db.prepare("SELECT count(*) AS count FROM reservations").get().count, 0);
     container.images = { "bifrost-linux": image };
-    assert.deepEqual(await controller().start(slot, "f".repeat(64), "n".repeat(43)), { status: "pending" });
-    assert.deepEqual(await controller().start(slot, "f".repeat(64), "n".repeat(43)), { status: "pending" });
+    const nativeStart = { outcome: "returned", requestedAt: 100, resultAt: 100, errorName: null };
+    assert.deepEqual(await controller().start(slot, "f".repeat(64), "n".repeat(43)), { status: "pending", nativeStart });
+    assert.deepEqual(await controller().start(slot, "f".repeat(64), "n".repeat(43)), { status: "pending", nativeStart });
     assert.equal(JSON.stringify([...stored]).includes("f".repeat(64)), false);
     assert.deepEqual(await controller().stop(pin().uid), { status: "conflict" });
     await controller().restore();
@@ -422,9 +423,10 @@ test("the instance lifecycle pins the intercept and launch options, then stops a
     assert.equal(stored.get("deadline"), slot.deadline);
     t.mock.timers.setTime(slot.deadline);
     await controller().alarm();
-    assert.deepEqual(await controller().stop(slot.uid), { status: "pending" });
+    const stopped = { status: "pending", nativeStart: { ...nativeStart, stoppedWithoutRunning: false } };
+    assert.deepEqual(await controller().stop(slot.uid), stopped);
     assert.deepEqual(await controller().stop(slot.uid, "drain"), {
-        status: "pending", destroy: { requestedAt: slot.deadline, reason: "deadline", acknowledged: true, workCompletedAt: null },
+        ...stopped, destroy: { requestedAt: slot.deadline, reason: "deadline", acknowledged: true, workCompletedAt: null },
     });
     assert.deepEqual(events, ["intercept", "start", "idle", "idle", "idle", "destroy"]);
     assert.equal(registry().closeStart(slot.uid, actor, Date.now()).status, "pending");
@@ -470,7 +472,7 @@ test("a long-lived placement renews provider inactivity before six hours and har
     assert.equal(running, false);
 });
 
-test("a registry authorization survives a local deadline advance; a throwing start can close absent", async (t) => {
+test("a native start rejection is sanitized, survives a reset, and can close absent", async (t) => {
     const { db, registry, pin } = fixture(1);
     t.after(() => db.close());
     t.mock.timers.enable({ apis: ["Date"], now: 100 });
@@ -491,7 +493,7 @@ test("a registry authorization survives a local deadline advance; a throwing sta
             running: false,
             images: { "bifrost-linux": image },
             interceptOutboundHttps() {},
-            start() { starts++; throw new Error("injected allocation error"); },
+            async start() { starts++; throw new DOMException("private allocation details", "TimeoutError"); },
             destroy() { assert.fail("No running placement to destroy"); },
         },
     }, {
@@ -506,9 +508,19 @@ test("a registry authorization survives a local deadline advance; a throwing sta
         origin: "https://ingress.example.test", intercept: {}, release: "c".repeat(64),
         image,
     });
-    assert.equal((await controller().start(slot, "f".repeat(64))).status, "pending");
-    assert.equal((await controller().start(slot, "f".repeat(64))).status, "pending");
+    const result = await controller().start(slot, "f".repeat(64));
+    assert.deepEqual(result, {
+        status: "pending", nativeStart: {
+            outcome: "rejected", requestedAt: slot.startDeadline + 1,
+            resultAt: slot.startDeadline + 1, errorName: "TimeoutError",
+        },
+    });
+    assert.deepEqual(await controller().start(slot, "f".repeat(64)), result);
+    assert.equal(JSON.stringify([...stored]).includes("private allocation details"), false);
     assert.equal(starts, 1);
+    assert.deepEqual(await controller().stop(slot.uid), {
+        status: "pending", nativeStart: { ...result.nativeStart, stoppedWithoutRunning: true },
+    });
     assert.equal((await controller().closeAbsent(slot.uid, Date.now())).status, "pending");
     t.mock.timers.setTime(slot.startDeadline + 60_000);
     assert.equal((await controller().closeAbsent(slot.uid, Date.now() + 3001)).status, "invalid");
