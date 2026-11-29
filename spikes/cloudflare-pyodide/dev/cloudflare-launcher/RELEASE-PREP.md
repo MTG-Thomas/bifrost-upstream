@@ -2,7 +2,7 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc09 candidate is `95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3`
+The rc09 candidate is `81ca275985c417d279a7a955a70add440be59448`
 on local branch `t3/cloudflare-release-rc09`, for tag
 `v2.0.0-rc.2026112901`. It records Container destroy evidence and retains
 sanitized prior-attempt failures on the shared PlatformJob surface.
@@ -11,7 +11,7 @@ The capacity and SDK protocols, and the minimum CLI version, are unchanged.
 
 The approved release body is byte-identical (blob `e4d7f006`). The tag pins
 the tested commit before this documentation receipt. The candidate's copy of
-this file names the preceding rc08 release `c860fa5fc`.
+this file names the preceding rc09 candidate `95ee02b68`.
 
 ## RC09 Verification
 
@@ -40,7 +40,7 @@ existing one-second database budget fails closed, logs
 `prewarm_booking_io_timeout`, and leaves the dispatch available for ordinary
 placement.
 
-CT128 verified the exact source commit with 513 focused tests, 9 Container
+CT128 verified the exact source commit with 546 focused tests, 9 Container
 persistence cases, and API quality. The focused selection ran DTO parity and
 the CLI contract fingerprint. Client types were regenerated from OpenAPI.
 The runner passed 33 tests, the Node suite passed 27 tests, and the direct
@@ -53,7 +53,14 @@ and Disconnect. The two canaries and the workflow each settled an exact
 Disconnect verified four trial scripts and six trial namespaces absent, no
 live reservations, and unchanged foreign inventory.
 
-The Proxmox command ledger is `/tmp/bifrost-rc09-95ee02b68-suite-control`.
+The first full unit run on `95ee02b68` passed 14,855 tests and failed ten
+cases. Two older test fixtures used synthetic job rows without the new
+`prior_attempt_failures` attribute. The current candidate updates those
+fixtures and asserts the retry entry, the exhausted-attempt behavior, and
+empty history for older rows. The focused selection verifies both files.
+No runtime code changed after that first unit run.
+
+The Proxmox command ledger is `/tmp/bifrost-rc09-81ca27598-suite-control`.
 The candidate's CT128 logs and JUnit reports use the same prefix.
 Broad backend and client suites and the remaining rehearsal modes are pending.
 
@@ -390,9 +397,9 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026112901 95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026112901^{commit}')" = 95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3 || exit 1
-git -c push.followTags=false push personal 95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3:refs/heads/trial/cloudflare-containers-20261124
+git tag -a v2.0.0-rc.2026112901 81ca275985c417d279a7a955a70add440be59448 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026112901^{commit}')" = 81ca275985c417d279a7a955a70add440be59448 || exit 1
+git -c push.followTags=false push personal 81ca275985c417d279a7a955a70add440be59448:refs/heads/trial/cloudflare-containers-20261124
 git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112901:refs/tags/v2.0.0-rc.2026112901
 ```
 
