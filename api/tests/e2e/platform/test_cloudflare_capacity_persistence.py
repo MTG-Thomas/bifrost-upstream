@@ -3747,7 +3747,11 @@ async def test_container_guest_diagnostics_are_fenced_and_redacted(
             await enable_job._enable(
                 context, enable_job.CloudflareEnablePayload(installation_id=installation.id, revision=1),
             )
-        assert failure.value.result == {"code": "CF_CONTAINERS_UNVERIFIED", "container_qualification": evidence}
+        assert failure.value.result == {
+            "code": "CF_CONTAINERS_UNVERIFIED",
+            "container_qualification": evidence,
+            "container_qualification_attempts": [{"attempt": 1, **evidence}],
+        }
 
 
 @pytest.mark.asyncio

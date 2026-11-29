@@ -41,6 +41,7 @@ from src.services.worker_pool.cloudflare_admission import (
 )
 from src.services.worker_pool.cloudflare_containers_egress import (
     EGRESS_PROOF_MAX_AGE,
+    PENDING_QUALIFICATION_KEY,
     VerifiedEgress,
     current_container_application,
     record_egress_refresh_failure,
@@ -515,7 +516,21 @@ async def reserve_container_canary(
             if first is None or (retry_reason := container_canary_replacement_reason(*first)) is None:
                 return None
         elif job.job_type == "capacity.cloudflare_enable":
-            return None
+            # A successful pending proof can become stale or bind a different
+            # release before a retry completes retirement. Preserve that
+            # requalification path while requiring explicit replacement
+            # evidence for any prior canary that failed to qualify.
+            pin = CloudflareWorkerReservation
+            if not (capacity.installation.deployment_evidence or {}).get(PENDING_QUALIFICATION_KEY) or not await db.scalar(
+                select(exists().where(
+                    pin.installation_id == installation_id, pin.scope == CONTAINERS_SCOPE,
+                    pin.canary_job_id == job_id, pin.deployment_revision == job_revision,
+                    pin.canary_ack_at.is_not(None), pin.canary_sdk_generation.is_not(None),
+                    pin.container_stopped_at.is_not(None), ExecutionWorker.id == pin.worker_id,
+                    ExecutionWorker.state == "retired", ExecutionWorker.capacity_resource_deleted_at.is_not(None),
+                )),
+            ):
+                return None
     if refresh_primary is not None:
         if (
             capacity.live_containers + 1 >= capacity.limits.installation_instances
