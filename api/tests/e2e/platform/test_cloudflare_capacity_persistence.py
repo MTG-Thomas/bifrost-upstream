@@ -5523,8 +5523,11 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
             ) is None
             attempts = await container_qualification_attempts(db, installation.id, job_id=job_id)
             assert [item["attempt"] for item in attempts] == [1, 2]
-            assert attempts[1]["retry_reason"] == "placement-never-visible"
-            assert attempts[0]["provider_observation"]["native_start"]["outcome"] == "returned"
+            assert attempts[1].get("retry_reason") == "placement-never-visible"
+            first = attempts[0].get("provider_observation")
+            assert first is not None
+            native = first.get("native_start")
+            assert native is not None and native["outcome"] == "returned"
             return
 
         async def provider(request):
