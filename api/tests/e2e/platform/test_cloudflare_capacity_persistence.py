@@ -5523,7 +5523,9 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
             wait = await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,
             )
-            assert isinstance(wait, timedelta) and timedelta(seconds=20) < wait < timedelta(seconds=40)
+            expected_wait = reserved_at + timedelta(seconds=canary.container_envelope["seconds"] + 3) - now
+            assert isinstance(wait, timedelta) and wait > timedelta(0)
+            assert abs(wait - expected_wait) < timedelta(seconds=5)
             assert await db.scalar(select(func.count()).select_from(CloudflareWorkerReservation).where(
                 CloudflareWorkerReservation.canary_job_id == job_id,
             )) == 1
