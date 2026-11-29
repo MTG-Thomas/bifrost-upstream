@@ -62,7 +62,14 @@ No runtime code changed after that first unit run.
 
 The Proxmox command ledger is `/tmp/bifrost-rc09-81ca27598-suite-control`.
 The candidate's CT128 logs and JUnit reports use the same prefix.
-Broad backend and client suites and the remaining rehearsal modes are pending.
+`./test.sh unit` passed 14,865 tests and 148 subtests, with 71 deselected.
+The filtered platform selection
+`./test.sh tests/e2e/platform -k "cloudflare or worker_pool or remote"`
+passed 393 tests, with 931 deselected. Client TypeScript and ESLint passed,
+as did all 4,519 Vitest tests in 669 files.
+
+The full backend and browser suites and the remaining rehearsal modes are
+queued behind the Proxmox backup. Their status is pending.
 
 ## RC08 Review Follow-up
 
