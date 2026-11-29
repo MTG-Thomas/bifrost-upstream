@@ -375,6 +375,26 @@ async def test_preparation_send_oserror_keeps_the_booking() -> None:
     settle.assert_not_awaited()
 
 
+async def test_preparation_booking_timeout_records_database_budget_reason(caplog) -> None:
+    socket = Mock(send_text=AsyncMock())
+    bridge = Bridge(socket, {
+        "hostname": "opaque", "runtime_profile": CLOUDFLARE_PYTHON_RUNTIME_PROFILE, "managed_cloudflare": True,
+    }, LEASE)
+    bridge.reconciliation_ready.set()
+    caplog.set_level("INFO", logger="src.worker.remote.host")
+
+    async def busy(*_args, **_kwargs):
+        await asyncio.Event().wait()
+
+    with (
+        patch.object(bridge, "_reserve_cloudflare_usage", busy),
+        patch("src.worker.remote.host.CLOUDFLARE_PREPARE_IO_SECONDS", 0.01),
+    ):
+        assert await bridge.request("prepare_workflow", {"route_id": f"prepare:{LEASE.worker_id}", "org_id": None}) == {}
+    socket.send_text.assert_not_awaited()
+    assert [getattr(record, "reason", None) for record in caplog.records] == ["prewarm_booking_io_timeout"]
+
+
 async def test_preparation_send_timeout_leaves_live_control_session_usable() -> None:
     lease = replace(LEASE, declared_slots=1)
     socket = Mock(close=AsyncMock())

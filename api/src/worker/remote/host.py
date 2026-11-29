@@ -425,15 +425,22 @@ class Bridge:
                 self._check_preparation_session(generation)
                 if self.socket is not socket or datetime.now(UTC) >= deadline:
                     return False
-                async with asyncio.timeout(CLOUDFLARE_PREPARE_IO_SECONDS):
-                    await self._reserve_cloudflare_usage(
-                        route_id, tenant, deadline,
-                        execution_id=payload.get("execution_id"), engine_slot=engine_slot,
-                        preparation_bookings=bookings,
-                        org_id=payload["org_id"],
-                        queue_warm_until=datetime.fromtimestamp(payload["warm_until"] / 1000, UTC)
-                        if prepare_by is not None else None,
+                try:
+                    async with asyncio.timeout(CLOUDFLARE_PREPARE_IO_SECONDS):
+                        await self._reserve_cloudflare_usage(
+                            route_id, tenant, deadline,
+                            execution_id=payload.get("execution_id"), engine_slot=engine_slot,
+                            preparation_bookings=bookings,
+                            org_id=payload["org_id"],
+                            queue_warm_until=datetime.fromtimestamp(payload["warm_until"] / 1000, UTC)
+                            if prepare_by is not None else None,
+                        )
+                except TimeoutError:
+                    logging.getLogger(__name__).info(
+                        "Cloudflare prewarm booking exceeded its database I/O budget",
+                        extra={"reason": "prewarm_booking_io_timeout"},
                     )
+                    return False
             if prepare_by is None and self.lock.locked():
                 return False
             async with contextlib.AsyncExitStack() as send_scope:
