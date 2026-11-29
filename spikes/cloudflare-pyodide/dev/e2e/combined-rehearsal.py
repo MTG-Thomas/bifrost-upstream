@@ -30,6 +30,15 @@ ACTIVE_JOB = {"queued", "running", "waiting"}
 WORKERS_OVERFLOW_AGE_SECONDS = 2
 ENABLE_RESULT_SECONDS = 180
 CONTAINERS_ACTIVE_SECONDS = 20 * 60
+CONTAINERS_DISCONNECT_POLL_SECONDS = 210  # Leave time for the closing inventory.
+# Match guest_init.STARTUP_EXIT_CODES for the rc08 candidate.
+PRE_HELLO_EXIT_STEPS = dict(enumerate((
+    "supervisor-identity", "single-thread", "capget", "inheritable-clear", "bounding-read",
+    "bounding-drop", "no-new-privs", "keepcaps-enable", "setgroups", "setresgid", "setresuid",
+    "supervisor-capset", "keepcaps-disable", "guest-spawn", "control-headers", "launcher-identity",
+    "launch-pins", "launch-lifetime", "guest-pipes", "guest-grant", "guest-start", "control-credential",
+    "launcher-setup",
+), start=32))
 # Match cloudflare_containers_rest.py (copy and settlement) and catalog.py
 # (capacity.cloudflare_enable). A retry may still need to copy if no tag is visible.
 CONTAINERS_IMAGE_COPY_SECONDS = 90
@@ -1477,13 +1486,31 @@ class HostedContainers(ContainerRehearsal):
         return self.sql(f"""SELECT count(*) FROM cloudflare_worker_reservations
             WHERE scope='containers' AND canary_job_id IS NOT NULL{filters}""")
 
+    @staticmethod
+    def actor_evidence(qualification):
+        observation = qualification.get("provider_observation")
+        details = {}
+        exit_code = qualification.get("provider_exit_code")
+        if isinstance(observation, dict):
+            fields = ("state", "started_at", "stopped_at", "exit_code", "get_count",
+                      "first_observed_at", "last_observed_at", "last_result")
+            details["provider_observation"] = {key: observation[key] for key in fields if key in observation}
+            if observation.get("exit_code") is not None:
+                exit_code = observation["exit_code"]
+        if type(exit_code) is int and exit_code in PRE_HELLO_EXIT_STEPS:
+            details["provider_exit_step"] = PRE_HELLO_EXIT_STEPS[exit_code]
+        return details
+
     def record_enable_failure(self, state):
         result = state.get("result") or {}
         qualification = result.get("container_qualification")
+        evidence_error = result.get("container_qualification_evidence_error")
         if qualification is None:
             try:
                 status = self.send("/api/capacity/cloudflare", method="GET")
-                qualification = (status.get("deployment") or {}).get("container_qualification")
+                deployment = status.get("deployment") or {}
+                qualification = deployment.get("container_qualification")
+                evidence_error = evidence_error or deployment.get("container_qualification_evidence_error")
             except (AssertionError, OSError, RuntimeError, ValueError):
                 # Evidence collection must not delay teardown beyond one request
                 # or hide the failure that stopped qualification.
@@ -1492,18 +1519,22 @@ class HostedContainers(ContainerRehearsal):
             "generation", "stage", "fatal_generation", "fatal_stage", "exception_class", "reason",
             "close_generation", "close_code", "close_category", "provider_terminal_state", "provider_exit_code",
             "startup_facts", "child_returncode", "errno_class", "capability_bit",
-            "cause_class", "provider_observation",
+            "cause_class",
         )
         evidence("hosted-shaped-enable-failed", {
+            **({"qualification_evidence_error": True} if evidence_error else {}),
             "code": result.get("code") or (state.get("error") or {}).get("code"),
             "canary_failure": result.get("canary_failure"),
-            "container_qualification": {key: qualification[key] for key in fields if key in qualification}
+            "container_qualification": ({key: qualification[key] for key in fields if key in qualification}
+                                        | self.actor_evidence(qualification))
             if isinstance(qualification, dict) else None,
         })
 
     def completed(self, job, outcome, *, window=90):
         if outcome != "enabled":
-            if outcome != "disconnected":
+            if outcome == "disconnected":
+                window = min(window, CONTAINERS_DISCONNECT_POLL_SECONDS)
+            else:
                 window = self.active_window(window)
             return super().completed(job, outcome, window=window)
 
@@ -1610,8 +1641,10 @@ class HostedContainers(ContainerRehearsal):
             assert all(int(facts["child"][name], 16) == 0 for name in masks)
             assert facts["supervisor"]["uid"] == 1000 and facts["supervisor"]["NoNewPrivs"] is True
             assert [int(facts["supervisor"][name], 16) for name in masks] == [0, 32, 32, 0, 0]
-            evidence("hosted-capabilities-ready", {role: {name: values[name] for name in masks}
-                                                  for role, values in facts.items() if values is not None})
+            evidence("hosted-capabilities-ready", {
+                **{role: {name: values[name] for name in masks} for role, values in facts.items() if values is not None},
+                **self.actor_evidence(qualification),
+            })
 
         app_path = None
         try:
@@ -2006,7 +2039,7 @@ def main():
         HostedUpgrade(args.hosted_upgrade_config).run()
         return
     if args.hosted_containers_config:
-        HostedContainers(args.hosted_containers_config).run()
+        HostedContainers(args.hosted_containers_config).run(verify_guest_capabilities=True)
         return
     if args.containers_hosted_shape:
         fixture = ContainerRehearsal()
@@ -2055,8 +2088,11 @@ def main():
                 trial.run(verify_guest_capabilities=bool(capability_mode))
             if capability_mode:
                 events = [row for row in fixture.provider("/local/evidence") if row["kind"] == capability_mode]
-                assert len(events) == 3 and all(row["hook_loaded_from_read_only_mount"] for row in events)
-                evidence("hosted-capabilities-injected", {"placements": len(events)})
+                _, _, digest = fixture.cfg["containers"]["image"].partition("@")
+                assert len(events) == 3 and all(row["hook_loaded_from_read_only_mount"]
+                                                and row["image_digest"] == (digest or None) for row in events)
+                evidence("hosted-capabilities-injected", {"placements": len(events), "image_digest": digest or None,
+                                                          "hook_loaded_from_read_only_mount": True})
             if fixture.cfg["workerNamespaceLagMs"]:
                 assert trial.enable_attempts[0] > 1
             if args.exercise_image_preparation_failure:

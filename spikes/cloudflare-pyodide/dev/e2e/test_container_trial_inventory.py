@@ -1,6 +1,8 @@
 """Focused shared-account gate and inventory tests for the hosted trial runner."""
 
+import ast
 import importlib.util
+import sys
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -275,6 +277,34 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual([call.args[1]["step"] for call in emit.call_args_list], ["disconnect", "closing-inventory"])
 
 
+class HostedRc08EvidenceTests(unittest.TestCase):
+    def test_hosted_entrypoint_checks_capability_evidence(self):
+        argv = ["runner", "--containers-hosted-shape", "--hosted-containers-config", "config.json"]
+        with patch.object(sys, "argv", argv), patch.object(runner, "HostedContainers") as trial:
+            runner.main()
+        trial.return_value.run.assert_called_once_with(verify_guest_capabilities=True)
+
+    def test_startup_labels_match_product_codes(self):
+        path = Path(__file__).resolve().parents[4] / "api/src/worker/remote/guest_init.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        table, = [node for node in tree.body if isinstance(node, ast.AnnAssign)
+                  and isinstance(node.target, ast.Name) and node.target.id == "STARTUP_EXIT_CODES"]
+        self.assertEqual(runner.PRE_HELLO_EXIT_STEPS, {v: k for k, v in ast.literal_eval(table.value).items()})
+
+    def test_provider_exit_can_identify_pre_hello_failure_without_signed_fatal(self):
+        trial = runner.HostedContainers.__new__(runner.HostedContainers)
+        observation = dict(state="failed", started_at=None, stopped_at="2026-11-28T21:00:30Z", exit_code=50,
+                           get_count=4, first_observed_at="2026-11-28T21:00:00Z",
+                           last_observed_at="2026-11-28T21:00:30Z", last_result="present")
+        with patch.object(runner, "evidence") as emit:
+            trial.record_enable_failure({"result": {"container_qualification": {
+                "provider_observation": {**observation, "actor_id": "private"},
+            }}})
+        self.assertEqual(emit.call_args.args[1]["container_qualification"], {
+            "provider_exit_step": "guest-pipes", "provider_observation": observation,
+        })
+
+
 class EnableDeadlineTests(unittest.TestCase):
     def setUp(self):
         self.trial = runner.HostedContainers.__new__(runner.HostedContainers)
@@ -296,6 +326,11 @@ class EnableDeadlineTests(unittest.TestCase):
         self.assertEqual(self.trial.active_window(budget), 900)
         self.now = 400
         self.assertEqual(self.trial.active_window(budget), 800)
+
+    def test_disconnect_poll_reserves_readback_time(self):
+        with patch.object(runner.Rehearsal, "completed") as completed:
+            self.trial.completed("job", "disconnected", window=runner.DISCONNECT_RESULT_SECONDS)
+        completed.assert_called_once_with("job", "disconnected", window=210)
 
     def test_enable_polls_past_old_deadline_while_the_job_is_retrying(self):
         result = {"outcome": "enabled"}
