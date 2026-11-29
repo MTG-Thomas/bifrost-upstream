@@ -16917,6 +16917,7 @@ export interface components {
             /** Signed Canary At */
             signed_canary_at?: string | null;
             container_qualification?: components["schemas"]["ContainerQualificationEvidence"] | null;
+            container_workflow?: components["schemas"]["ContainerPlacementEvidence"] | null;
             /** Container Qualification Evidence Error */
             container_qualification_evidence_error?: "ValidationError" | null;
         };
@@ -17567,16 +17568,13 @@ export interface components {
         /** ContainerActorObservation */
         ContainerActorObservation: {
             /** First Observed At */
-            first_observed_at: string;
+            first_observed_at: string | null;
             /** Last Observed At */
-            last_observed_at: string;
+            last_observed_at: string | null;
             /** Get Count */
             get_count: number;
-            /**
-             * Last Result
-             * @enum {string}
-             */
-            last_result: "present" | "missing" | "unavailable" | "mismatch";
+            /** Last Result */
+            last_result: ("present" | "missing" | "unavailable" | "mismatch") | null;
             /** State */
             state: ("provisioning" | "running" | "stopping" | "unhealthy" | "unknown" | "failed" | "stopped" | "inactive") | null;
             /** Started At */
@@ -17585,12 +17583,45 @@ export interface components {
             stopped_at: string | null;
             /** Exit Code */
             exit_code: number | null;
+            destroy?: components["schemas"]["ContainerDestroyObservation"];
+            /**
+             * Terminal Cause
+             * @enum {string}
+             */
+            terminal_cause?: "bifrost-destroy" | "provider" | "unknown";
+        };
+        /** ContainerDestroyObservation */
+        ContainerDestroyObservation: {
+            /** Requested At */
+            requested_at: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "canary-retired" | "workflow-complete" | "disable" | "deadline" | "drain";
+            /** Work Completed At */
+            work_completed_at: string | null;
+            /** Acknowledged */
+            acknowledged: boolean;
+        };
+        /** ContainerPlacementEvidence */
+        ContainerPlacementEvidence: {
+            /** Provider Terminal State */
+            provider_terminal_state?: string;
+            /** Provider Exit Code */
+            provider_exit_code?: number;
+            provider_observation?: components["schemas"]["ContainerActorObservation"];
         };
         /**
          * ContainerQualificationEvidence
          * @description Signed diagnostics and terminal placement observations, present as recorded.
          */
         ContainerQualificationEvidence: {
+            /** Provider Terminal State */
+            provider_terminal_state?: string;
+            /** Provider Exit Code */
+            provider_exit_code?: number;
+            provider_observation?: components["schemas"]["ContainerActorObservation"];
             /** Stage */
             stage?: string;
             /** Generation */
@@ -17618,11 +17649,6 @@ export interface components {
             close_category?: string;
             /** Close Generation */
             close_generation?: number;
-            /** Provider Terminal State */
-            provider_terminal_state?: string;
-            /** Provider Exit Code */
-            provider_exit_code?: number;
-            provider_observation?: components["schemas"]["ContainerActorObservation"];
         };
         /** ContainerStartupEvidence */
         ContainerStartupEvidence: {
@@ -27015,6 +27041,15 @@ export interface components {
             /** Notification Id */
             notification_id?: string | null;
         };
+        /** PlatformJobAttemptFailure */
+        PlatformJobAttemptFailure: {
+            /** Attempt */
+            attempt: number;
+            /** Error Code */
+            error_code: string;
+            /** Error Class */
+            error_class: string;
+        };
         /** PlatformJobCancelResponse */
         PlatformJobCancelResponse: {
             job: components["schemas"]["PlatformJobPublic"];
@@ -27113,6 +27148,8 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             error?: components["schemas"]["PlatformJobError"] | null;
+            /** Prior Attempt Failures */
+            prior_attempt_failures?: components["schemas"]["PlatformJobAttemptFailure"][];
             /** Notification Id */
             notification_id?: string | null;
             /** Memory Required Bytes */
