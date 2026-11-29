@@ -5478,18 +5478,25 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
 
             actor = "e" * 64
             assert canary.container_envelope is not None
+            assert await reserve_container_canary(
+                db, **canary_args, job_id=job_id, lease_token=lease_token, replacement_for=canary.worker_id,
+            ) is None
+            reserved_at = now - timedelta(seconds=90)
+            requested_at = (reserved_at + timedelta(seconds=1)).isoformat()
+            canary.container_reserved_at = reserved_at
             canary.container_stopped_at = worker.capacity_resource_deleted_at = now
             worker.state = "retired"
             canary.container_envelope = {
                 **canary.container_envelope, "settled_absent": True, "registry_closed_at": int(now.timestamp() * 1000),
+                "start_deadline": (reserved_at + timedelta(seconds=15)).isoformat(),
                 "provider_instance_id": actor, "provider_observation_instance_id": actor,
                 "placement_missing_reads": 18, "placement_missing_since": (now - timedelta(seconds=35)).isoformat(),
                 "provider_observation": {
                     "first_observed_at": (now - timedelta(seconds=35)).isoformat(), "last_observed_at": now.isoformat(),
                     "get_count": 18, "last_result": "missing", "state": None, "started_at": None,
                     "stopped_at": None, "exit_code": None, "native_start": {
-                        "outcome": "returned", "requested_at": (now - timedelta(seconds=36)).isoformat(),
-                        "result_at": (now - timedelta(seconds=36)).isoformat(), "error_name": None,
+                        "outcome": "returned", "requested_at": requested_at,
+                        "result_at": requested_at, "error_name": None,
                         "error_category": None, "image_ready_at": None, "ready_to_request_ms": None,
                         "stopped_without_running": True,
                     },
@@ -5505,7 +5512,7 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
             assert await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,
             ) is None
-            job.started_at = now
+            job.started_at = reserved_at - timedelta(seconds=1)
             await db.flush()
             replacement = await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,
@@ -5639,11 +5646,14 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
             completed_work = cloudflare_containers_control._completed_container_work
             assert await completed_work(worker.id, str(run_id)) is None
             completion = datetime.now(UTC)
+            prior_status = execution.status
+            execution.status = ExecutionStatus.SUCCESS
             execution.completed_at = completion
             await db.flush()
             assert await completed_work(worker.id, str(run_id)) == completion
             assert await completed_work(primary_id, str(run_id)) is None
             assert await completed_work(worker.id, "invalid-execution") is None
+            execution.status = prior_status
             execution.completed_at = None
         if not refuse:
             worker.state = "draining"
