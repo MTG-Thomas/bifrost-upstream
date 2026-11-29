@@ -1,4 +1,4 @@
-from asyncio import CancelledError
+from asyncio import CancelledError, Event, timeout
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -87,16 +87,20 @@ async def test_enable_reports_unavailable_tunnel_inventory_as_unverified(monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("requires_action", [False, True])
-@pytest.mark.parametrize("error", [ConnectionError, RuntimeError, CancelledError])
+@pytest.mark.parametrize("error", [ConnectionError, RuntimeError, TimeoutError, CancelledError])
 async def test_enable_diagnostic_read_failure_preserves_the_verdict(monkeypatch, requires_action, error) -> None:
     original = PlatformJobRequiresAction("Verify Cloudflare Containers Readiness", {"code": "CF_CONTAINERS_UNVERIFIED"})
     result = {"outcome": "enabled"}
 
     @asynccontextmanager
     async def unavailable():
+        if error is TimeoutError:
+            await Event().wait()
         raise error("secret in an evidence exception")
         yield
 
+    if error is TimeoutError:
+        monkeypatch.setattr(cloudflare_enable, "timeout", lambda _seconds: timeout(0))
     monkeypatch.setattr(PlatformJobContext, "report", AsyncMock())
     monkeypatch.setattr(cloudflare_enable, "load_workers_release", object)
     monkeypatch.setattr(cloudflare_enable, "get_db_context", unavailable)

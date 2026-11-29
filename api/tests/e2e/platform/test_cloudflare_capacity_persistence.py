@@ -5,7 +5,7 @@ import base64
 import json
 import warnings
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -3738,6 +3738,9 @@ async def test_container_guest_diagnostics_are_fenced_and_redacted(
         capacity = await get_cloudflare_capacity_status(db_session, _platform_operator())
         assert capacity.deployment is not None and capacity.deployment.container_qualification == evidence
         monkeypatch.setattr(enable_job, "get_db_context", transaction)
+        # Exercise the real evidence projection regardless of CI database
+        # latency. The job-level tests separately exercise its advisory budget.
+        monkeypatch.setattr(enable_job, "timeout", lambda _seconds: nullcontext())
         monkeypatch.setattr(PlatformJobContext, "report", AsyncMock())
         monkeypatch.setattr(enable_job, "load_workers_release", lambda: object())
         monkeypatch.setattr(enable_job, "_settle_enable", AsyncMock(side_effect=PlatformJobRequiresAction(
