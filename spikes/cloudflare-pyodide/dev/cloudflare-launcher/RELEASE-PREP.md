@@ -68,8 +68,21 @@ The filtered platform selection
 passed 393 tests, with 931 deselected. Client TypeScript and ESLint passed,
 as did all 4,519 Vitest tests in 669 files.
 
-The full backend and browser suites and the remaining rehearsal modes are
-queued behind the Proxmox backup. Their status is pending.
+All 20 local hosted-shaped modes passed. The 21 closing inventory receipts
+record zero trial leftovers and zero foreign drift. The sequence resumed
+after the Proxmox backup, with each run gated on an idle CT128 and at least
+8 GiB available to start.
+
+| Command | Result | Start UTC | End UTC | CT128 available at start / minimum |
+| --- | --- | --- | --- | --- |
+| `./test.sh e2e` | 3,023 passed, 40 existing skips | 11:42:01 | 12:57:49 | 8,975 / 5,070 MiB |
+| `./test.sh client e2e` | 227 passed | 12:57:53 | 13:33:57 | 8,887 / 5,833 MiB |
+
+Memory was sampled every 30 seconds on CT128 and Proxmox. The full backend
+run recorded 148 samples with a Proxmox minimum of 16,897 MiB available.
+The browser run recorded 71 samples with a Proxmox minimum of 18,450 MiB
+available. CT128 reported no running containers after the verification.
+The backend unit suite also verified a single Alembic head.
 
 ## RC08 Review Follow-up
 
