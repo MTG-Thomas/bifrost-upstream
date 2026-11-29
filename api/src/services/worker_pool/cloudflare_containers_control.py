@@ -15,7 +15,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.models import ContainerActorObservation, ContainerDestroyObservation, ContainerDestroyReason
+from shared.models import ContainerActorObservation, ContainerDestroyReason
 from src.core.database import get_db_context
 from src.models.orm.cloudflare_capacity import (
     CloudflareCapacityScope,
