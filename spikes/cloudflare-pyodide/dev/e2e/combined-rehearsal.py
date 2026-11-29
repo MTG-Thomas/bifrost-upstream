@@ -344,6 +344,7 @@ if any(row.split()[1] == "00000000" for row in Path("/proc/net/route").read_text
         assert installation["admission_open"]
         self.verify_namespace_lag(job, installation["desired_revision"], "enable")
         evidence("enable", {"class": result["execution_class"], "connections": result["http_connections"]})
+        return job
 
     def verify_namespace_lag(self, job, revision, stage):
         lag_ms = self.cfg.get("workerNamespaceLagMs", 0)
@@ -1604,14 +1605,75 @@ class HostedContainers(ContainerRehearsal):
         before = self.canaries()
         if before:
             self.observe_scheduler("before-enable", starting=True)
-        super().enable()
+        job = super().enable()
         assert self.canaries() == before + 1
         assert self.canaries(settled=True) == before + 1
+        return job
+
+    def placement_settlement(self, subject, *, canary):
+        subject = UUID(subject)
+        selector = (f"r.canary_job_id = '{subject}'" if canary
+                    else f"e.id = '{subject}' AND r.canary_job_id IS NULL AND c.worker_id = r.worker_id")
+        return self.sql(f"""SELECT COALESCE((
+            SELECT json_build_object(
+                'actor', r.container_envelope->>'provider_instance_id',
+                'application', a.provider_id,
+                'image', r.container_envelope->>'prepared_image',
+                'stopped_at', r.container_stopped_at,
+                'accepted_at', w.capacity_resource_deleted_at,
+                'settled_state', r.container_envelope->>'provider_terminal_state',
+                'settled_exit', r.container_envelope->'provider_exit_code',
+                'has_start', r.container_envelope ? 'observed_started_at',
+                'registry_closed', r.container_envelope ? 'registry_closed_at',
+                'fatal', r.container_envelope#>>'{{guest_diagnostic,fatal_stage}}',
+                'committed_at', CASE WHEN r.canary_job_id IS NOT NULL AND r.canary_sdk_at IS NOT NULL
+                                     THEN r.canary_ack_at WHEN e.status = 'Success' THEN e.completed_at END)
+            FROM cloudflare_worker_reservations r
+            JOIN execution_workers w ON w.id = r.worker_id
+            JOIN cloudflare_owned_resources a ON a.installation_id = r.installation_id
+                AND a.desired_revision = r.deployment_revision AND a.kind = 'container_application'
+                AND a.scope = r.scope AND a.state = 'present'
+            LEFT JOIN executions e ON e.id::text = r.container_envelope->>'execution_id'
+            LEFT JOIN execution_worker_claims c ON c.subject_id = e.id AND c.worker_id = r.worker_id
+            WHERE r.scope = 'containers' AND r.container_stopped_at IS NOT NULL
+              AND w.capacity_resource_deleted_at IS NOT NULL AND {selector}
+        ), 'null')""")
 
     @staticmethod
-    def verify_stopped_placement(stopped, placement, application_id):
+    def verify_stopped_placement(stopped, placement, application_id, proof=None):
         assert stopped["id"] == placement and stopped["application_id"] == application_id
-        assert stopped["status"]["state"] in ("stopped", "inactive")
+        status = stopped["status"]
+        state = status["state"]
+        assert state in ("stopped", "inactive", "failed"), "Placement is not terminal"
+        if proof is None:
+            assert state != "failed", "Failed placement has no settlement proof"
+            return None
+        assert proof["actor"] == placement and proof["application"] == application_id
+        assert proof["image"] == stopped["image"], "Placement image differs from settled image"
+        code = status.get("exit_code")
+        committed_at = proof.get("committed_at")
+        stop_at = status.get("updated_at")
+        elapsed = None
+        if committed_at is not None and stop_at is not None:
+            elapsed = (datetime.fromisoformat(stop_at) - datetime.fromisoformat(committed_at)).total_seconds()
+        if state == "failed":
+            assert not proof["fatal"] and code not in PRE_HELLO_EXIT_STEPS, "Failed placement reported a startup fatal"
+            assert elapsed is not None and elapsed > 0, "Failed placement lacks prior committed work"
+            assert (proof["accepted_at"] and proof["registry_closed"] and proof["has_start"]
+                    and proof["settled_state"] == state and proof["settled_exit"] == code
+                    and proof["stopped_at"] and stop_at
+                    and datetime.fromisoformat(proof["stopped_at"]) == datetime.fromisoformat(stop_at)), (
+                        "Failed placement differs from product settlement")
+        return {"provider_state": state, "exit_code": code, "commit_to_stop_seconds": elapsed}
+
+    def observe_retired_placement(self, subject, app_path, application_id, *, canary):
+        proof = wait("Container placement retirement", lambda: self.placement_settlement(subject, canary=canary),
+                     self.active_window(150))
+        actor = proof["actor"]
+        assert isinstance(actor, str) and re.fullmatch(r"[0-9a-f]{64}", actor)
+        stopped = self.provider(f"{app_path}/instances/{actor}")
+        result = self.verify_stopped_placement(stopped, actor, application_id, proof)
+        evidence("hosted-placement-retirement", {"work": "canary-ack" if canary else "workflow-result", **result})
 
     @staticmethod
     def verify_empty_application(application):
@@ -1648,7 +1710,7 @@ class HostedContainers(ContainerRehearsal):
 
         app_path = None
         try:
-            self.enable()
+            job = self.enable()
             verify_qualification_capabilities()
             self.preflight()
             self.observe_scheduler("enabled", settled=True)
@@ -1657,6 +1719,7 @@ class HostedContainers(ContainerRehearsal):
             revision = installation["desired_revision"]
             app, = [row for row in self.inventory(root, cursor=True) if row["name"] == plan["application"]]
             app_path = f"{root}/{app['id']}"
+            self.observe_retired_placement(job, app_path, app["id"], canary=True)
             assert len(scripts) == 4 and scripts <= self.scripts()
             namespaces = owned_namespaces()
             assert len(namespaces) == 6
@@ -1674,13 +1737,8 @@ class HostedContainers(ContainerRehearsal):
             assert terminal["status"] == "Success" and terminal["result"]["child"] == "linux-child"
             assert terminal["result"]["native"].startswith("OpenSSL")
             self.release_primary()
-            placement = wait("Container placement retirement", lambda: self.sql(f"""SELECT COALESCE((
-                SELECT container_envelope->'provider_instance_id' FROM cloudflare_worker_reservations
-                WHERE container_envelope->>'execution_id'='{execution}' AND container_stopped_at IS NOT NULL
-                ), 'null')"""), self.active_window(150))
             assert self.sql(f"SELECT count(*) FROM execution_worker_claims WHERE subject_id='{execution}'") == 1
-            stopped = self.provider(f"{app_path}/instances/{placement}")
-            self.verify_stopped_placement(stopped, placement, app["id"])
+            self.observe_retired_placement(execution, app_path, app["id"], canary=False)
             revoked = self.send(approval, method="DELETE")
             assert revoked["current_revision"] is None
             self.observe_scheduler("idle-stop", settled=True)
@@ -1689,8 +1747,9 @@ class HostedContainers(ContainerRehearsal):
             assert owned_namespaces() == namespaces
             self.verify_empty_application(self.provider(app_path))
             self.observe_scheduler("scale-in", settled=True)
-            self.enable()
+            job = self.enable()
             verify_qualification_capabilities()
+            self.observe_retired_placement(job, app_path, app["id"], canary=True)
             assert self.install()["desired_revision"] == revision and scripts <= self.scripts()
             assert owned_namespaces() == namespaces
             assert self.provider(app_path)["id"] == app["id"] and self.canaries() == 2
@@ -2023,7 +2082,12 @@ def main():
                         help="Start Docker PID 1 with inheritable capabilities equal to its bounding set")
     exercises.add_argument("--exercise-exact-hosted-conditions", action="store_true",
                         help="Locally rehearse the hosted capability masks, 1 CPU, and 4 GiB of memory")
+    parser.add_argument("--exercise-destroy-137", action="store_true",
+                        help="Locally model exact-actor destroy with Cloudflare's failed/137 readback")
     args = parser.parse_args()
+    if args.exercise_destroy_137 and (not args.exercise_exact_hosted_conditions
+                                      or not args.containers_hosted_shape or args.hosted_containers_config):
+        parser.error("--exercise-destroy-137 requires the local exact-hosted fixture")
     capability_mode = ("exact-hosted-conditions" if args.exercise_exact_hosted_conditions else
                        "hosted-capabilities" if args.exercise_hosted_capabilities else None)
     if args.hosted_containers_config and not args.containers_hosted_shape:
@@ -2064,6 +2128,8 @@ def main():
                 return
             if args.exercise_image_preparation_failure:
                 exercise_image_preparation_failure(fixture, trial)
+            if args.exercise_destroy_137:
+                fixture.provider("/local/destroy-137", "POST", {})
             if capability_mode:
                 fixture.provider("/local/guest-fatal-mode", "POST", {"mode": capability_mode})
             if fixture.cfg.get("foreignInventory"):

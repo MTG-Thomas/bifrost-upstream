@@ -41,6 +41,7 @@ const images = new Map();
 const preparationReads = new Map();
 let preparationMode = 'ready';
 let guestFatalMode = 'off';
+let destroyExit137 = false;
 const hostedCapabilityHellos = new Set();
 let faultDocker = null;
 const faultSource = fileURLToPath(new URL('./combined-guest-site', import.meta.url));
@@ -272,11 +273,14 @@ function placementInventory(application) {
       record.stoppedAt ??= new Date().toISOString();
     }
     if (!record.startedAt || Date.parse(record.startedAt) <= 0) return [];
+    // Model Cloudflare's immediate destroy readback only after the exact
+    // authenticated stop and real Docker termination. Preserve native failures.
+    const exitCode = record.destroyExit137 && record.stoppedAt && !record.exitCode ? 137 : record.exitCode;
     return [{
       id: record.actor, application_id: application.id, image: record.image, started_at: record.startedAt,
       status: {
-        state: record.stoppedAt ? (record.exitCode ? 'failed' : 'stopped') : 'running',
-        updated_at: record.stoppedAt ?? record.startedAt, exit_code: record.exitCode,
+        state: record.stoppedAt ? (exitCode ? 'failed' : 'stopped') : 'running',
+        updated_at: record.stoppedAt ?? record.startedAt, exit_code: exitCode,
       },
     }];
   });
@@ -473,6 +477,16 @@ async function provider(req, res) {
         });
       }
     }
+    if (destroyExit137 && container && response.ok && capacity[2] === '/v1/stop') {
+      const {instance, status} = JSON.parse(output);
+      const record = placements.get(instance);
+      if (record && ['conflict', 'pending'].includes(status)) {
+        assert.equal(record.application, application.id);
+        assert.equal(record.uid, JSON.parse(body).pin.uid);
+        if (!record.destroyExit137) event('destroy-137', {exit_code: 137});
+        record.destroyExit137 = true;
+      }
+    }
     res.writeHead(response.status, relayHeaders(Object.fromEntries(response.headers)));
     return res.end(output);
   }
@@ -537,6 +551,11 @@ async function provider(req, res) {
   if (relative === '/workers/subdomain') return ok({subdomain: 'rehearsal'});
   if (relative === '/workers/scripts') return ok([...workers.keys()].map((id) => ({id})));
   if (config.containers) {
+    if (path === '/local/destroy-137' && method === 'POST') {
+      assert.equal(placements.size, 0);
+      destroyExit137 = true;
+      return ok(null);
+    }
     if (path === '/local/guest-fatal-mode' && method === 'POST') {
       const {mode} = await json();
       assert.ok(['off', 'fatal', 'reconnect', ...hostedCapabilityModes, ...guestInitFaults].includes(mode));

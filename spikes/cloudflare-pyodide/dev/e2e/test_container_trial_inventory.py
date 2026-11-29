@@ -187,6 +187,33 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.trial.verify_stopped_placement({**observed, "status": {"state": "active"}}, "actor", "owned")
 
+    def test_failed_placement_requires_exact_settlement_and_prior_committed_work(self):
+        stop = "2026-11-29T04:45:08.279000+00:00"
+        observed = {"id": "actor", "application_id": "owned", "image": "pinned",
+                    "status": {"state": "failed", "updated_at": stop, "exit_code": 137}}
+        proof = {"actor": "actor", "application": "owned", "image": "pinned", "stopped_at": stop,
+                 "accepted_at": "2026-11-29T04:45:14+00:00", "settled_state": "failed", "settled_exit": 137,
+                 "registry_closed": True, "has_start": True, "fatal": None,
+                 "committed_at": "2026-11-29T04:45:03.418000+00:00"}
+        self.assertEqual(self.trial.verify_stopped_placement(observed, "actor", "owned", proof),
+                         {"provider_state": "failed", "exit_code": 137, "commit_to_stop_seconds": 4.861})
+        with self.assertRaisesRegex(AssertionError, "no settlement proof"):
+            self.trial.verify_stopped_placement(observed, "actor", "owned")
+        startup_failure = {**observed, "status": {**observed["status"], "exit_code": 50}}
+        with self.assertRaisesRegex(AssertionError, "startup fatal"):
+            self.trial.verify_stopped_placement(startup_failure, "actor", "owned", {**proof, "settled_exit": 50})
+        for change in ({"committed_at": None}, {"committed_at": stop},
+                       {"committed_at": "2026-11-29T04:45:09+00:00"}, {"fatal": "guest-init"},
+                       {"accepted_at": None}, {"registry_closed": False}, {"has_start": False},
+                       {"settled_state": "stopped"}, {"settled_exit": 50}, {"stopped_at": None},
+                       {"actor": "another"}, {"application": "foreign"}, {"image": "foreign"}):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.trial.verify_stopped_placement(observed, "actor", "owned", {**proof, **change})
+
+    def test_successful_stopped_placement_is_terminal(self):
+        observed = {"id": "actor", "application_id": "owned", "status": {"state": "stopped"}}
+        self.trial.verify_stopped_placement(observed, "actor", "owned")
+
     def test_unattributed_recorded_namespace_is_a_teardown_leftover(self):
         self.plan["installation"] = "fixture"
         after = deepcopy(self.baseline)
