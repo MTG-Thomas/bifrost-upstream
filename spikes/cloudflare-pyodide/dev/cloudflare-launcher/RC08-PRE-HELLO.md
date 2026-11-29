@@ -21,8 +21,11 @@ drop. When startup fails with valid identity and credentials, the launcher
 sets and verifies no-new-privileges, verifies that it has dropped its
 privileges, and opens the existing signed control session with no handlers.
 It sends one `guest_fatal` and exits. The API never routes a canary to
-that session. An ungranted child sees EOF and is reaped before reporting
-when it exits within the bounded wait.
+that session. A setup failure after spawning kills the child and waits
+for it with the existing forced-stop bound. The local post-spawn seccomp
+rehearsal stops the child before denying the supervisor's keep-caps
+operation. It verifies SIGKILL and a completed reap before the signed
+fatal and provider exit 39 are recorded.
 
 The process returns the step code whether the signed report is delivered
 or the process cannot establish a safe reporting identity or connection.
@@ -30,6 +33,8 @@ An invalid identity, bad ingress or release pin, or unavailable credential
 prevents authenticated reporting. A provider can also fail to allocate or
 run PID 1 at all. In those cases an actor GET is the independent evidence
 source. The existing runtime watchdog still exits with code 124.
+An import failure in `container_entrypoint.py` or at module scope before
+the launcher guard can still exit with Python's default code 1.
 
 | Code | Step | Code | Step |
 | ---: | --- | ---: | --- |
@@ -52,6 +57,9 @@ for the same actor. The existing Capacity deployment status and Enable
 job evidence show the first and last read time, GET count, latest read
 result, and the latest confirmed state, start, stop, and exit code.
 A later 404 preserves the last present observation. A failed placement
-without a start retains its exit code. Observations are sanitized and
-do not change the independent predicates for readiness, ownership,
-settlement, or billing.
+without a start retains its exit code. Settlement collects sanitized
+readbacks without another database checkout. After its transaction
+exits, the diagnostic write gets up to one second for checkout and
+persistence. Failure preserves the settlement result or original
+provider error. The readiness, ownership, settlement, and billing
+predicates use their independent observations.

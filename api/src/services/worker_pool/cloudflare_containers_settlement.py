@@ -112,14 +112,6 @@ async def settle_container_stop(
         raise ObservationPending("Container stop does not match the durable reservation")
     envelope = dict(pin.container_envelope)
 
-    async def retain_readback() -> None:
-        if observer is not None:
-            await db.refresh(pin, ["container_envelope"], with_for_update=True)
-            assert pin.container_envelope is not None
-            if "provider_observation" in pin.container_envelope:
-                envelope["provider_observation"] = pin.container_envelope["provider_observation"]
-                envelope["provider_observation_instance_id"] = pin.container_envelope["provider_observation_instance_id"]
-
     instance = envelope.get("provider_instance_id")
     void = isinstance(closure, VoidContainerStart)
     absent = isinstance(closure, AbsentContainerStart)
@@ -193,7 +185,6 @@ async def settle_container_stop(
                     envelope["provider_exit_code"] = observation.exit_code
         else:
             await rest.observe_no_placement(token, closure.application, closure.instance_id, observer=observer)
-        await retain_readback()
         pin.container_envelope = {
             **envelope, "provider_instance_id": closure.instance_id,
             ("voided_unstarted" if void else "settled_absent"): True,
@@ -265,7 +256,6 @@ async def settle_container_stop(
         if stop.exit_code is not None:
             envelope["provider_exit_code"] = stop.exit_code
     # Intercepted bytes are not a qualified provider billing measurement.
-    await retain_readback()
     pin.container_envelope = envelope
     observed_at = await db.scalar(select(func.clock_timestamp()))
     assert observed_at is not None

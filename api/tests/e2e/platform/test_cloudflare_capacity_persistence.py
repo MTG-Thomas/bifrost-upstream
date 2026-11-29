@@ -3882,10 +3882,15 @@ async def test_container_fatal_survives_database_row_contention(async_session_fa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("placement", ["started", "failed-before-start", "enrolled-failed-no-start", "enrolled-missing"])
+@pytest.mark.parametrize(("placement", "evidence_write_fails"), [
+    ("started", False), ("failed-before-start", False), ("enrolled-failed-no-start", False),
+    ("enrolled-missing", False), ("started", True),
+], ids=["started", "failed-before-start", "enrolled-failed-no-start", "enrolled-missing", "evidence-write-fails"])
 async def test_disconnect_retry_recovers_failed_container_canary(
-    db_session, installation, monkeypatch, lifecycle_audit_actor, placement,
+    db_session, installation, monkeypatch, lifecycle_audit_actor, placement, evidence_write_fails,
 ) -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
     from src.services.worker_pool import cloudflare_containers_control, cloudflare_containers_rest
     from src.services.worker_pool.cloudflare_containers_policy import container_account_usage
 
@@ -4126,8 +4131,25 @@ async def test_disconnect_retry_recovers_failed_container_canary(
     monkeypatch.setattr(cloudflare_containers_rest, "run_oci_tool", registry_cli)
     monkeypatch.setattr(cloudflare_containers_rest, "_PLACEMENT_READ_INTERVAL", 0)
     monkeypatch.setattr(lifecycle_job, "CREATE_SETTLEMENT_WINDOW", timedelta(0))
-    for module in (lifecycle_job, cloudflare_containers_control, cloudflare_supervisor):
+    for module in (lifecycle_job, cloudflare_supervisor):
         monkeypatch.setattr(module, "get_db_context", transaction)
+    control_session = False
+
+    @asynccontextmanager
+    async def single_connection():
+        nonlocal control_session
+        assert not control_session, "Actor evidence must not acquire a connection during settlement"
+        control_session = True
+        try:
+            async with transaction() as db:
+                yield db
+        finally:
+            control_session = False
+
+    monkeypatch.setattr(cloudflare_containers_control, "get_db_context", single_connection)
+    write_failure = AsyncMock(side_effect=SQLAlchemyError("fixture evidence write failed"))
+    if evidence_write_fails:
+        monkeypatch.setattr(cloudflare_containers_control, "_record_actor_readback", write_failure)
     monkeypatch.setattr(cloudflare_supervisor, "record_controller_observation", AsyncMock())
     monkeypatch.setattr(PlatformJobContext, "report", AsyncMock())
     payload = lifecycle_job.CloudflareDisablePayload.model_validate(retry.payload)
@@ -4175,16 +4197,20 @@ async def test_disconnect_retry_recovers_failed_container_canary(
     assert pin.container_envelope is not None
     assert pin.container_envelope["provider_instance_id"] == actor
     assert pin.container_envelope["registry_closed_at"] == closed_ms
-    observation = pin.container_envelope["provider_observation"]
-    assert observation["get_count"] == actor_reads >= 2
-    assert now <= datetime.fromisoformat(observation["first_observed_at"]) <= datetime.fromisoformat(
-        observation["last_observed_at"],
-    )
-    assert observation["last_result"] == ("missing" if placement == "enrolled-missing" else "present")
-    assert observation["started_at"] == (started.isoformat() if observed_start else None)
-    assert observation["stopped_at"] == (None if placement == "enrolled-missing" else stopped.isoformat())
-    assert observation["exit_code"] == (None if placement == "enrolled-missing" else 1)
-    assert observation["state"] == (None if placement == "enrolled-missing" else "failed")
+    if evidence_write_fails:
+        assert "provider_observation" not in pin.container_envelope
+        assert write_failure.await_count == actor_reads >= 2  # Pending reconcile and final settlement.
+    else:
+        observation = pin.container_envelope["provider_observation"]
+        assert observation["get_count"] == actor_reads >= 2
+        assert now <= datetime.fromisoformat(observation["first_observed_at"]) <= datetime.fromisoformat(
+            observation["last_observed_at"],
+        )
+        assert observation["last_result"] == ("missing" if placement == "enrolled-missing" else "present")
+        assert observation["started_at"] == (started.isoformat() if observed_start else None)
+        assert observation["stopped_at"] == (None if placement == "enrolled-missing" else stopped.isoformat())
+        assert observation["exit_code"] == (None if placement == "enrolled-missing" else 1)
+        assert observation["state"] == (None if placement == "enrolled-missing" else "failed")
     if placement != "enrolled-missing":
         assert pin.container_envelope["provider_terminal_state"] == "failed"
         assert pin.container_envelope["provider_exit_code"] == 1

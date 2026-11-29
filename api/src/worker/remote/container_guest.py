@@ -206,8 +206,10 @@ class ContainerGuest:
                 return guest
         except BaseException:
             if process is not None:
-                # Closing the work pipe wakes the ungranted guest on EOF.
-                # Reap it before entering a diagnostic-only session.
+                # The child may still be importing before it reaches the
+                # closed work pipe. Stop it before the bounded reap.
+                with suppress(OSError):
+                    process.kill()
                 with suppress(subprocess.TimeoutExpired, OSError):
                     process.wait(timeout=FORCED_STOP_SECONDS)
             raise

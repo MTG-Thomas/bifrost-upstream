@@ -682,8 +682,8 @@ export function CloudflareCapacity() {
 	const installation = data?.installation;
 	const qualification = data?.deployment?.container_qualification;
 	const placement = qualification?.provider_observation;
-	const providerState = placement ? placement.state : qualification?.provider_terminal_state;
-	const providerExit = placement ? placement.exit_code : qualification?.provider_exit_code;
+	const providerState = placement?.state ?? qualification?.provider_terminal_state;
+	const providerExit = placement?.exit_code ?? qualification?.provider_exit_code;
 	const jobId = acceptedJobId ?? data?.latest_job_id;
 	const job = observedJob?.id === jobId ? observedJob : undefined;
 	const instructions = job?.result?.instructions;
@@ -958,7 +958,7 @@ export function CloudflareCapacity() {
 											{providerState != null && <div><dt className="text-muted-foreground">Container Provider State</dt><dd>{providerState}{providerExit != null && ` (exit ${providerExit})`}</dd></div>}
 											{placement && (
 												<>
-													<div><dt className="text-muted-foreground">Last Container Provider Read</dt><dd>{placement.last_result} ({placement.get_count} GET requests)</dd></div>
+													<div><dt className="text-muted-foreground">Last Container Provider Read</dt><dd>{placement.last_result} ({placement.get_count} GET {placement.get_count === 1 ? "request" : "requests"})</dd></div>
 													<div><dt className="text-muted-foreground">First Container Provider Read At</dt><dd>{timestamp(placement.first_observed_at)}</dd></div>
 													<div><dt className="text-muted-foreground">Last Container Provider Read At</dt><dd>{timestamp(placement.last_observed_at)}</dd></div>
 													<div><dt className="text-muted-foreground">Container Provider Start</dt><dd>{timestamp(placement.started_at)}</dd></div>

@@ -20,7 +20,7 @@ from websockets.frames import Close
 from src.services.execution.container_result import InvalidContainerResult
 from src.worker.network import worker_network
 from src.worker.remote.guest_diagnostics import close_evidence, guest_diagnostic_payload, verify_guest_diagnostic
-from src.worker.remote.guest_init import SupervisorPrivilegeError
+from src.worker.remote.guest_init import STARTUP_EXIT_CODES, SUPERVISOR_PRIVILEGE_STEPS, SupervisorPrivilegeError
 from src.worker.remote.identity import LauncherIdentity
 from src.worker.remote.launcher import (
     Launcher,
@@ -37,7 +37,8 @@ from src.worker.remote.protocol import STATIC_INCARNATION_LOST, ControlEnvelope,
     ("accepted", "bounding-drop", 37), ("refused", "bounding-drop", 37),
     ("privileges-retained", "bounding-drop", 37), ("accepted", "guest-start", 52),
     ("accepted", "launch-lifetime", 49), ("unavailable", "control-headers", 46),
-    ("unavailable", "launcher-identity", 47), ("unavailable", "control-credential", 53),
+    ("unavailable", "launcher-identity", 47), ("unavailable", "launch-pins", 48),
+    ("unavailable", "control-credential", 53),
 ])
 async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatch, session, step, exit_code) -> None:
     from src.worker.remote import launcher as launcher_module
@@ -46,7 +47,10 @@ async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatc
     identity = LauncherIdentity(uuid4(), uuid4(), None, None, "fixture", "external", "fixture")
     monkeypatch.setenv("BIFROST_API_URL", "https://ingress.example.test")
     monkeypatch.setenv("BIFROST_BAKED_WHEELS_ONLY", "1")
-    monkeypatch.setenv("BIFROST_CONTAINER_RELEASE", "a" * 64)
+    if step == "launch-pins":
+        monkeypatch.delenv("BIFROST_CONTAINER_RELEASE", raising=False)
+    else:
+        monkeypatch.setenv("BIFROST_CONTAINER_RELEASE", "a" * 64)
     monkeypatch.setenv("BIFROST_WORKER_CONTROL_SECRET", secret)
     monkeypatch.delenv("BIFROST_CONTAINER_PROBE_NONCE", raising=False)
     def failure_at(name):
@@ -121,6 +125,49 @@ async def test_failed_supervisor_only_opens_signed_diagnostic_session(monkeypatc
         }),
     }
     socket.close.assert_awaited_once_with(code=1011, reason="Launcher supervision failed")
+
+
+def test_prehello_exit_codes_are_distinct_and_reserved_for_startup() -> None:
+    assert set(STARTUP_EXIT_CODES) == set(SUPERVISOR_PRIVILEGE_STEPS)
+    assert len(set(STARTUP_EXIT_CODES.values())) == len(STARTUP_EXIT_CODES)
+    assert all(32 <= code <= 54 for code in STARTUP_EXIT_CODES.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["network-setup", "launcher", "network-shutdown"])
+async def test_managed_setup_classification_excludes_launcher_and_shutdown(monkeypatch, caplog, phase) -> None:
+    from src.core import storage, telemetry
+    from src.worker import network
+    from src.worker.remote import launcher as launcher_module
+
+    fault = RuntimeError("private test input")
+    runner = AsyncMock(return_value=0, side_effect=fault if phase == "launcher" else None)
+    monkeypatch.setenv("BIFROST_BAKED_WHEELS_ONLY", "1")
+    monkeypatch.setattr(telemetry, "init_telemetry", Mock())
+    monkeypatch.setattr(telemetry, "shutdown_telemetry", Mock())
+    monkeypatch.setattr(storage, "close_shared_storage_clients", AsyncMock())
+    monkeypatch.setattr(launcher_module, "_run_launcher", runner)
+
+    @asynccontextmanager
+    async def worker_network():
+        if phase == "network-setup":
+            raise fault
+        yield
+        if phase == "network-shutdown":
+            raise fault
+
+    monkeypatch.setattr(network, "worker_network", worker_network)
+    if phase == "network-setup":
+        assert await launcher_module.run_launcher() == 54
+        runner.assert_not_awaited()
+        assert "launcher-setup (RuntimeError, none)" in caplog.text
+        assert "private test input" not in caplog.text
+    else:
+        with pytest.raises(RuntimeError) as raised:
+            await launcher_module.run_launcher()
+        assert raised.value is fault
+        runner.assert_awaited_once()
+        assert "launcher-setup" not in caplog.text
 
 
 @pytest.mark.asyncio

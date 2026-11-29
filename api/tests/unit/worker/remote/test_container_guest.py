@@ -347,14 +347,17 @@ def test_failed_supervisor_drop_proves_unprivileged_identity(monkeypatch, kept_c
     guest.os.setgid.assert_called_once_with(1000)
 
 
-def test_post_spawn_failure_reaps_the_ungranted_guest(monkeypatch) -> None:
+@pytest.mark.parametrize("step", ["keepcaps-enable", "guest-grant"])
+def test_post_spawn_failure_kills_and_reaps_the_guest(monkeypatch, step) -> None:
     guest = container_guest
     monkeypatch.setattr(guest.os, "getpid", lambda: 1)
     monkeypatch.setattr(guest.os, "getuid", lambda: 0)
     monkeypatch.setattr(guest, "_prepare_guest_capabilities", Mock())
     monkeypatch.setattr(guest, "_drop_supervisor_privileges", Mock(
-        side_effect=SupervisorPrivilegeError("keepcaps-enable", errno.EPERM),
+        side_effect=SupervisorPrivilegeError("keepcaps-enable", errno.EPERM) if step == "keepcaps-enable" else None,
     ))
+    if step == "guest-grant":
+        monkeypatch.setattr(guest.ContainerGuest, "__init__", Mock(side_effect=RuntimeError("private error")))
     process = Mock()
 
     def spawn(*_args, pass_fds, **_kwargs):
@@ -362,18 +365,22 @@ def test_post_spawn_failure_reaps_the_ungranted_guest(monkeypatch) -> None:
 
         def reap(*, timeout):
             assert timeout == guest.FORCED_STOP_SECONDS
+            process.kill.assert_called_once_with()
             try:
                 assert os.read(work_read, 1) == b""
             finally:
                 os.close(work_read)
-            return 1
+            return -9
 
         process.wait.side_effect = reap
         return process
 
     monkeypatch.setattr(guest.subprocess, "Popen", spawn)
-    with pytest.raises(SupervisorPrivilegeError, match="keepcaps-enable"):
+    with pytest.raises(SupervisorPrivilegeError, match=step) as failure:
         guest.ContainerGuest.start_image("https://ingress.example.test")
+    assert failure.value.exit_code == (39 if step == "keepcaps-enable" else 51)
+    if step == "guest-grant":
+        assert failure.value.cause_class == "RuntimeError"
     process.wait.assert_called_once()
 
 

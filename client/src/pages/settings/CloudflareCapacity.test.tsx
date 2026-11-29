@@ -207,6 +207,23 @@ it("shows the last confirmed actor and the count when the latest GET found it mi
 	expect(screen.getByText("Container Provider Stop").nextElementSibling).not.toHaveTextContent("Unobserved");
 });
 
+it("shows settled provider evidence after one failed readback", async () => {
+	mocks.get.mockResolvedValue({
+		installation,
+		deployment: { container_qualification: {
+			provider_terminal_state: "failed", provider_exit_code: 50,
+			provider_observation: {
+				state: null, exit_code: null, last_result: "unavailable", get_count: 1,
+				started_at: null, stopped_at: null,
+				first_observed_at: "2026-11-28T16:40:04Z", last_observed_at: "2026-11-28T16:40:04Z",
+			},
+		} },
+	});
+	renderCapacity();
+	expect(await screen.findByText("failed (exit 50)")).toBeVisible();
+	expect(screen.getByText("unavailable (1 GET request)")).toBeVisible();
+});
+
 
 it.each([
 	["Scale In", "scale-in", "scaled_in", "Scaled In"],

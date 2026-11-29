@@ -1872,7 +1872,7 @@ def exercise_image_preparation_failure(fixture, trial):
 GUEST_INIT_FAULTS = (
     "identity", "prctl", "capabilities", "ca-unreadable", "scratch-unwritable",
     "runtime-import", "settings", "hook", "ready-exit", "ready-signal",
-    "supervisor-seccomp", "supervisor-seccomp-partial", "pre-hello-pipe",
+    "supervisor-seccomp", "supervisor-seccomp-partial", "pre-hello-pipe", "post-spawn-seccomp",
 )
 
 
@@ -1895,12 +1895,16 @@ def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None):
         assert result["generation"] == result["fatal_generation"] == result["close_generation"] == (2 if reconnect else 1)
         assert result["stage"] == result["fatal_stage"] == ("guest-init" if init_fault else "requirements")
         supervisor_fault = init_fault in ("supervisor-seccomp", "supervisor-seccomp-partial")
-        pre_hello = supervisor_fault or init_fault == "pre-hello-pipe"
+        post_spawn_fault = init_fault == "post-spawn-seccomp"
+        pre_hello = supervisor_fault or post_spawn_fault or init_fault == "pre-hello-pipe"
         if pre_hello:
             assert result["exception_class"] == "SupervisorPrivilegeError"
-            expected = ("bounding-drop", "EPERM", "PermissionError") if supervisor_fault else (
-                "guest-pipes", "none", "RuntimeError",
-            )
+            if supervisor_fault:
+                expected = ("bounding-drop", "EPERM", "PermissionError")
+            elif post_spawn_fault:
+                expected = ("keepcaps-enable", "EPERM", "PermissionError")
+            else:
+                expected = ("guest-pipes", "none", "RuntimeError")
             assert (result["reason"], result["errno_class"], result["cause_class"]) == expected
             assert "startup_facts" not in result and "child_returncode" not in result
             assert trial.sql(f"""SELECT w.supported_handlers FROM execution_workers w
@@ -1928,7 +1932,7 @@ def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None):
         else:
             assert result["exception_class"] == "RuntimeError" and result["reason"] == "runtime"
         assert (result["close_code"], result["close_category"]) == (1011, "internal")
-        expected_exit = 37 if supervisor_fault else 50 if pre_hello else 1
+        expected_exit = {"bounding-drop": 37, "keepcaps-enable": 39, "guest-pipes": 50}.get(result["reason"], 1)
         assert (result["provider_terminal_state"], result["provider_exit_code"]) == ("failed", expected_exit)
         placement = result["provider_observation"]
         assert placement["get_count"] >= 1 and placement["state"] == "failed"
@@ -1949,6 +1953,9 @@ def exercise_guest_fatal(fixture, trial, *, reconnect=False, init_fault=None):
             assert bool(completed) == (init_fault == "supervisor-seccomp-partial")
             assert all(bit < image["denied_bit"] for bit in completed)
             evidence("supervisor-seccomp", {"denied_bit": image["denied_bit"], "completed_drops": completed})
+        if post_spawn_fault:
+            assert image["guest_killed_and_reaped"] is True
+            evidence("post-spawn-seccomp", {"guest_killed_and_reaped": True})
         evidence("guest-fault-image", {"image_digest": image["image_digest"], "hook_loaded_from_read_only_mount": True})
         trial.record_enable_failure(state)
         evidence("guest-fatal-after-hello", result)

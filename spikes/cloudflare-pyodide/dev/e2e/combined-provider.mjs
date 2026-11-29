@@ -239,6 +239,10 @@ function witnessGuestHook(guest, kind, marker = faultMarker) {
     result.completed_drops = [...logs.matchAll(/^bifrost-local-bounding-drop-succeeded: (\d+)$/gm)]
       .map((entry) => Number(entry[1]));
   }
+  if (guestFatalMode === 'post-spawn-seccomp') {
+    assert.ok(logs.split('\n').includes('bifrost-local-post-spawn: child killed and reaped'));
+    result.guest_killed_and_reaped = true;
+  }
   event(kind, result);
 }
 

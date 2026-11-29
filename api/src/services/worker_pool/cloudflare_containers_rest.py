@@ -98,7 +98,7 @@ class ActorReadback:
         )
 
 
-ActorObserver = Callable[[ActorReadback], Awaitable[None]]
+ActorObserver = Callable[[ActorReadback], None]
 
 
 def _diagnostic_timestamp(value: object) -> str | None:
@@ -444,11 +444,11 @@ class ContainersRest(WorkersRestCleanup):
             observed = await self._request(token, account, "GET", f"{path}/instances/{instance_id}", allow_missing=True)
         except (CloudflareManagementDenied, CloudflareRestObservation, CloudflareRestUnavailable, httpx.HTTPError):
             if observer is not None:
-                await observer(ActorReadback("unavailable"))
+                observer(ActorReadback("unavailable"))
             raise
         if observed is None:
             if observer is not None:
-                await observer(ActorReadback("missing"))
+                observer(ActorReadback("missing"))
             return None
         placement = observed.get("result")
         if (
@@ -457,11 +457,11 @@ class ContainersRest(WorkersRestCleanup):
             or (image is not None and placement.get("image") != image)
         ):
             if observer is not None:
-                await observer(ActorReadback("mismatch"))
+                observer(ActorReadback("mismatch"))
             raise OwnershipConflict("Container placement differs from the exact actor or application",
                                     OwnershipResource.CONTAINER_APPLICATION, OwnershipCheck.RECEIPT_MISMATCH)
         if observer is not None:
-            await observer(ActorReadback.present(placement))
+            observer(ActorReadback.present(placement))
         return placement
 
 

@@ -24,7 +24,7 @@ from src.jobs.platform import cloudflare_enable
 from src.jobs.platform.base import PlatformJobCancelled, PlatformJobContext, PlatformJobRequiresAction
 from src.models.orm.cloudflare_capacity import CloudflareWorkerReservation
 from src.models.orm.execution_workers import ExecutionWorker
-from src.services.worker_pool import cloudflare_containers_admission, cloudflare_containers_rest
+from src.services.worker_pool import cloudflare_containers_admission, cloudflare_containers_control, cloudflare_containers_rest
 from src.services.worker_pool.cloudflare_admission import PrimaryPool
 from src.services.worker_pool.cloudflare_containers_admission import (
     LinuxReview,
@@ -64,6 +64,7 @@ from src.services.worker_pool.cloudflare_provisioning import (
     ResourceObservation,
     ResourceTarget,
 )
+from src.services.worker_pool.cloudflare_workers_rest import CloudflareRestUnavailable
 from tests.helpers.cloudflare_containers import (
     APP_ID,
     APP_VERSION,
@@ -1197,6 +1198,34 @@ async def test_exact_actor_failure_before_start(observed_container, state, repor
         else:
             with pytest.raises(ObservationPending, match="has not witnessed a bounded stop"):
                 await adapter.observe_instance_outcome(TOKEN, application, **args)
+
+
+@pytest.mark.asyncio
+async def test_saturated_evidence_pool_preserves_unavailable_actor_result(observed_container, monkeypatch, caplog) -> None:
+    application, row = observed_container
+    error = CloudflareRestUnavailable("Provider is unavailable", status_code=503)
+    transport = AsyncMock(side_effect=[{"result": row}, error])
+    pool = asyncio.Semaphore(1)
+    entered = asyncio.Event()
+
+    async def write_evidence(_worker, _actor, readback):
+        assert readback.result == "unavailable"
+        entered.set()
+        async with pool:
+            pytest.fail("The pool remains occupied until the operation returns")
+
+    monkeypatch.setattr(cloudflare_containers_control, "_record_actor_readback", write_evidence)
+    monkeypatch.setattr(cloudflare_containers_control, "ACTOR_EVIDENCE_WRITE_SECONDS", 0.01)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: pytest.fail("unexpected request"))) as http:
+        adapter = ContainersRest(http)
+        monkeypatch.setattr(adapter, "_request", transport)
+        async with pool, asyncio.timeout(1):
+            with pytest.raises(CloudflareRestUnavailable) as raised:
+                async with cloudflare_containers_control._capture_actor_readback(uuid4(), "e" * 64) as observe:
+                    await adapter.observe_actor(TOKEN, application, instance_id="e" * 64, image="fixture", observer=observe)
+    assert raised.value is error
+    assert entered.is_set()
+    assert "Could not retain Container actor evidence (TimeoutError)" in caplog.text
 
 
 @pytest.mark.asyncio

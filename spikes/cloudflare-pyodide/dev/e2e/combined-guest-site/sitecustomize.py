@@ -19,7 +19,7 @@ def set_init_inheritable(value, container_guest):
     assert int(container_guest.proc_status()["CapInh"], 16) == value
 
 
-def deny_bounding_drop(partial, container_guest):
+def deny_prctl(option, argument=None):
     import ctypes
     import errno
 
@@ -38,13 +38,10 @@ def deny_bounding_drop(partial, container_guest):
     ]
     seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
     seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
-    bounding = int(container_guest.proc_status()["CapBnd"], 16)
-    bits = [bit for bit in range(bounding.bit_length()) if bounding & (1 << bit)]
-    assert len(bits) > 1
     # Stack a narrower in-process filter over Docker's original seccomp policy.
-    comparisons = [Comparison(0, 4, container_guest.PR_CAPBSET_DROP, 0)]  # SCMP_CMP_EQ
-    if partial:
-        comparisons.append(Comparison(1, 4, bits[1], 0))
+    comparisons = [Comparison(0, 4, option, 0)]  # SCMP_CMP_EQ
+    if argument is not None:
+        comparisons.append(Comparison(1, 4, argument, 0))
     args = (Comparison * len(comparisons))(*comparisons)
     ctx = seccomp.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
     assert ctx
@@ -55,7 +52,15 @@ def deny_bounding_drop(partial, container_guest):
         assert seccomp.seccomp_load(ctx) == 0
     finally:
         seccomp.seccomp_release(ctx)
-    print(f"bifrost-local-seccomp-denied-bit: {bits[1 if partial else 0]}", flush=True)
+
+
+def deny_bounding_drop(partial, container_guest):
+    bounding = int(container_guest.proc_status()["CapBnd"], 16)
+    bits = [bit for bit in range(bounding.bit_length()) if bounding & (1 << bit)]
+    assert len(bits) > 1
+    denied = bits[1 if partial else 0]
+    deny_prctl(container_guest.PR_CAPBSET_DROP, denied if partial else None)
+    print(f"bifrost-local-seccomp-denied-bit: {denied}", flush=True)
     prctl = container_guest._prctl
 
     def witness_drop(option, value):
@@ -64,6 +69,29 @@ def deny_bounding_drop(partial, container_guest):
             print(f"bifrost-local-bounding-drop-succeeded: {value}", flush=True)
 
     container_guest._prctl = witness_drop
+
+
+def witness_post_spawn_reap(process, container_guest):
+    import signal
+
+    # Keep the real child from observing pipe EOF and exiting on its own.
+    os.kill(process.pid, signal.SIGSTOP)
+    assert os.waitid(os.P_PID, process.pid, os.WSTOPPED).si_status == signal.SIGSTOP
+    deny_prctl(container_guest.PR_SET_KEEPCAPS, 1)
+    wait = process.wait
+
+    def witness_wait(*args, **kwargs):
+        result = wait(*args, **kwargs)
+        assert result == -signal.SIGKILL
+        try:
+            os.waitpid(process.pid, os.WNOHANG)
+        except ChildProcessError:
+            print("bifrost-local-post-spawn: child killed and reaped", flush=True)
+        else:
+            raise AssertionError("Guest child remains waitable")
+        return result
+
+    process.wait = witness_wait
 
 
 def install_startup_fault(mode):
@@ -111,7 +139,8 @@ def install_startup_fault(mode):
         popen = container_guest.subprocess.Popen
 
         def start_child(args, **kwargs):
-            if args[1:3] == ["-m", container_guest.__name__]:
+            guest_child = args[1:3] == ["-m", container_guest.__name__]
+            if guest_child:
                 assert not mode.startswith("supervisor-seccomp"), "a denied bounding drop reached Popen"
                 if mode == "capabilities":
                     assert int(container_guest.proc_status()["CapInh"], 16) == 0
@@ -122,7 +151,10 @@ def install_startup_fault(mode):
                     env["REHEARSAL_GUEST_INIT_FAULT"] = mode
                 if mode == "identity":
                     kwargs["group"] = 1002
-            return popen(args, **kwargs)
+            process = popen(args, **kwargs)
+            if guest_child and mode == "post-spawn-seccomp":
+                witness_post_spawn_reap(process, container_guest)
+            return process
 
         container_guest.subprocess.Popen = start_child
         print("bifrost-local-fault-hook: " + __file__, flush=True)

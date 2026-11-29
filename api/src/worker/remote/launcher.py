@@ -1196,17 +1196,17 @@ async def run_launcher(
     # No-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
     managed = os.environ.get("BIFROST_BAKED_WHEELS_ONLY") == "1"
     try:
-        init_telemetry(role="worker")
-        async with worker_network():
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                with startup_step("launcher-setup") if managed else contextlib.nullcontext():
+                    init_telemetry(role="worker")
+                    await stack.enter_async_context(worker_network())
+            except SupervisorPrivilegeError as failure:
+                if not managed:
+                    raise
+                logger.error("%s", failure)
+                return failure.exit_code
             return await _run_launcher(on_ready=on_ready, on_stop=on_stop)
-    except Exception as exc:  # noqa: BLE001 - PID 1 must return a sanitized setup outcome
-        if not managed:
-            raise
-        failure = SupervisorPrivilegeError(
-            "launcher-setup", exc.errno if isinstance(exc, OSError) else None, cause_class=type(exc).__name__,
-        )
-        logger.error("%s", failure)
-        return failure.exit_code
     finally:
         shutdown_telemetry()
         await close_shared_storage_clients()
