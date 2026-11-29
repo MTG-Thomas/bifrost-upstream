@@ -224,6 +224,37 @@ it("shows settled provider evidence after one failed readback", async () => {
 	expect(screen.getByText("unavailable (1 GET request)")).toBeVisible();
 });
 
+it("shows when a completed workflow was destroyed and renders the provider pair from one observation", async () => {
+	const completed = "2026-11-29T04:45:03.418Z";
+	const requested = "2026-11-29T04:45:08.200Z";
+	mocks.get.mockResolvedValue({
+		installation,
+		deployment: { container_workflow: {
+			provider_terminal_state: "stopped", provider_exit_code: 1,
+			provider_observation: {
+				state: "failed", exit_code: 137, last_result: "present", get_count: 1,
+				started_at: "2026-11-29T04:44:59Z", stopped_at: "2026-11-29T04:45:08.279Z",
+				first_observed_at: "2026-11-29T04:45:09Z", last_observed_at: "2026-11-29T04:45:09Z",
+				destroy: { requested_at: requested, work_completed_at: completed, reason: "workflow-complete", acknowledged: true },
+				terminal_cause: "bifrost-destroy",
+			},
+		}, container_qualification: {
+			provider_terminal_state: "stopped", provider_exit_code: 1,
+			provider_observation: {
+				state: "failed", exit_code: null, last_result: "present", get_count: 1,
+				started_at: completed, stopped_at: requested, first_observed_at: requested, last_observed_at: requested,
+			},
+		} },
+	});
+	renderCapacity();
+	expect(await screen.findByText("Bifrost Destroy")).toBeVisible();
+	expect(screen.getByText("failed (exit 137)")).toBeVisible();
+	expect(screen.getByText("failed", { exact: true })).toBeVisible();
+	expect(screen.queryByText("failed (exit 1)")).not.toBeInTheDocument();
+	expect(screen.getByText("Container Workflow Destroy Requested At").nextElementSibling).toHaveTextContent("workflow-complete");
+	expect(screen.getByText("Container Workflow Work Completed At").nextElementSibling).not.toHaveTextContent("Unobserved");
+});
+
 
 it.each([
 	["Scale In", "scale-in", "scaled_in", "Scaled In"],

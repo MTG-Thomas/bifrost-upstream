@@ -5,16 +5,17 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import func, select
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from sqlalchemy import exists, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.models import ContainerActorObservation
+from shared.models import ContainerActorObservation, ContainerDestroyObservation, ContainerDestroyReason
 from src.core.database import get_db_context
 from src.models.orm.cloudflare_capacity import (
     CloudflareCapacityScope,
@@ -23,11 +24,14 @@ from src.models.orm.cloudflare_capacity import (
     CloudflareOwnedResource,
     CloudflareWorkerReservation,
 )
-from src.models.orm.execution_workers import ExecutionWorker
+from src.models.orm.execution_workers import ExecutionWorker, ExecutionWorkerClaim
+from src.models.orm.executions import Execution
 from src.models.orm.work_dispatches import WorkDispatch
 from src.services.worker_pool.cloudflare_admission import cloudflare_claim_allowed
 from src.services.worker_pool.cloudflare_containers_auth import request_container_control
-from src.services.worker_pool.cloudflare_containers_policy import CONTAINERS_SCOPE, container_provider_pin
+from src.services.worker_pool.cloudflare_containers_policy import (
+    CONTAINER_CLOCK_SKEW, CONTAINERS_SCOPE, container_provider_pin,
+)
 from src.services.worker_pool.cloudflare_containers_rest import ActorObserver, ActorReadback, ContainerStartUnverified, ContainersRest
 from src.services.worker_pool.cloudflare_containers_settlement import (
     BOOT_OBSERVATION_MS,
@@ -48,6 +52,16 @@ from src.services.worker_pool.cloudflare_provisioning import (
 
 logger = logging.getLogger(__name__)
 ACTOR_EVIDENCE_WRITE_SECONDS = 1
+DESTROY_CORRELATION_WINDOW = timedelta(seconds=30)
+
+
+class DestroyReceipt(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    requestedAt: int = Field(ge=0, le=253402300799000)
+    reason: ContainerDestroyReason
+    workCompletedAt: int | None = Field(default=None, ge=0, le=253402300799000)
+    acknowledged: bool
 
 
 class Receipt(BaseModel):
@@ -67,6 +81,8 @@ class Receipt(BaseModel):
     voidedAt: int | None = None
     outboundBytes: int | None = None
     meterComplete: Literal[False] | None = None
+    # This advisory payload must never invalidate a stop receipt.
+    destroy: object = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +97,7 @@ class ContainerControlBinding:
     async def request(
         self, http: httpx.AsyncClient,
         operation: Literal["start", "stop", "void", "observe-start", "close-absent", "close", "retire"],
-        **payload: int,
+        **payload: int | str,
     ) -> Receipt:
         response = await request_container_control(
             http, self.endpoint, self.scope_key.get_secret_value(), self.control_key.get_secret_value(),
@@ -142,12 +158,31 @@ async def load_container_control(db: AsyncSession, worker_id: UUID) -> Container
     )
 
 
-async def _record_actor_readback(worker_id: UUID, instance_id: str, readback: ActorReadback) -> None:
+def _terminal_cause(observation: ContainerActorObservation) -> Literal["bifrost-destroy", "provider", "unknown"]:
+    stopped_at = observation["stopped_at"]
+    if stopped_at is None:
+        return "unknown"
+    if observation["exit_code"] != 137:
+        return "provider"
+    destroy = observation.get("destroy")
+    if destroy is not None and destroy["acknowledged"]:
+        try:
+            elapsed = datetime.fromisoformat(stopped_at) - datetime.fromisoformat(destroy["requested_at"])
+        except (TypeError, ValueError, OverflowError):
+            return "unknown"
+        if -CONTAINER_CLOCK_SKEW <= elapsed <= DESTROY_CORRELATION_WINDOW:
+            return "bifrost-destroy"
+    return "unknown"
+
+
+async def _record_actor_readback(
+    worker_id: UUID, instance_id: str, readback: ActorReadback | DestroyReceipt,
+) -> None:
     # Readbacks remain evidence even when the settlement fence is pending
     # or its transaction rolls back. Never store provider response text.
     async with get_db_context() as db:
         current = await db.get(CloudflareWorkerReservation, worker_id, with_for_update=True)
-        if current is None or current.container_envelope is None:
+        if current is None or current.container_envelope is None or current.container_reserved_at is None:
             return
         journal = current.container_envelope
         recorded_instance = journal.get("provider_instance_id")
@@ -162,18 +197,53 @@ async def _record_actor_readback(worker_id: UUID, instance_id: str, readback: Ac
         assert now is not None
         stamp = now.isoformat()
         observation: ContainerActorObservation = {
-            "first_observed_at": previous.get("first_observed_at", stamp),
-            "last_observed_at": stamp,
-            "get_count": previous.get("get_count", 0) + 1,
-            "last_result": readback.result,
-            "state": readback.state if readback.result == "present" else previous.get("state"),
-            "started_at": readback.started_at if readback.result == "present" else previous.get("started_at"),
-            "stopped_at": readback.stopped_at if readback.result == "present" else previous.get("stopped_at"),
-            "exit_code": readback.exit_code if readback.result == "present" else previous.get("exit_code"),
+            "first_observed_at": previous.get("first_observed_at"),
+            "last_observed_at": previous.get("last_observed_at"),
+            "get_count": previous.get("get_count", 0),
+            "last_result": previous.get("last_result"),
+            "state": previous.get("state"),
+            "started_at": previous.get("started_at"),
+            "stopped_at": previous.get("stopped_at"),
+            "exit_code": previous.get("exit_code"),
         }
+        if previous.get("destroy") is not None:
+            observation["destroy"] = previous["destroy"]
+        if isinstance(readback, ActorReadback):
+            observation["first_observed_at"] = observation["first_observed_at"] or stamp
+            observation["last_observed_at"] = stamp
+            observation["get_count"] += 1
+            observation["last_result"] = readback.result
+            if readback.result == "present":
+                observation.update(state=readback.state, started_at=readback.started_at,
+                                   stopped_at=readback.stopped_at, exit_code=readback.exit_code)
+        elif "destroy" not in observation or not observation["destroy"]["acknowledged"]:
+            requested = datetime.fromtimestamp(readback.requestedAt / 1000, UTC)
+            if not current.container_reserved_at - CONTAINER_CLOCK_SKEW <= requested <= now + CONTAINER_CLOCK_SKEW:
+                return
+            completed = (
+                datetime.fromtimestamp(readback.workCompletedAt / 1000, UTC)
+                if readback.workCompletedAt is not None else None
+            )
+            if completed is not None and not current.container_reserved_at <= completed <= requested + CONTAINER_CLOCK_SKEW:
+                completed = None
+            observation["destroy"] = {
+                "requested_at": requested.isoformat(), "reason": readback.reason,
+                "work_completed_at": completed.isoformat() if completed is not None else None,
+                "acknowledged": readback.acknowledged,
+            }
+        if observation["stopped_at"] is not None:
+            observation["terminal_cause"] = _terminal_cause(observation)
         current.container_envelope = {
             **journal, "provider_observation_instance_id": instance_id, "provider_observation": observation,
         }
+
+
+async def _persist_actor_evidence(worker_id: UUID, instance_id: str, observation: ActorReadback | DestroyReceipt) -> None:
+    try:
+        async with asyncio.timeout(ACTOR_EVIDENCE_WRITE_SECONDS):
+            await _record_actor_readback(worker_id, instance_id, observation)
+    except (SQLAlchemyError, TimeoutError) as exc:
+        logger.warning("Could not retain Container actor evidence (%s)", type(exc).__name__)
 
 
 @asynccontextmanager
@@ -184,11 +254,24 @@ async def _capture_actor_readback(worker_id: UUID, instance_id: str) -> AsyncIte
         yield observations.append
     finally:
         for readback in observations:
-            try:
-                async with asyncio.timeout(ACTOR_EVIDENCE_WRITE_SECONDS):
-                    await _record_actor_readback(worker_id, instance_id, readback)
-            except Exception as exc:  # noqa: BLE001 - evidence must preserve the provider or settlement outcome
-                logger.warning("Could not retain Container actor evidence (%s)", type(exc).__name__)
+            await _persist_actor_evidence(worker_id, instance_id, readback)
+
+
+async def _completed_container_work(worker_id: UUID, execution_id: str) -> datetime | None:
+    try:
+        subject_id = UUID(execution_id)
+    except ValueError:
+        return None
+    try:
+        async with asyncio.timeout(ACTOR_EVIDENCE_WRITE_SECONDS), get_db_context() as db:
+            return await db.scalar(select(Execution.completed_at).where(
+                Execution.id == subject_id,
+                Execution.completed_at.is_not(None),
+                exists().where(ExecutionWorkerClaim.worker_id == worker_id, ExecutionWorkerClaim.subject_id == subject_id),
+            ))
+    except (SQLAlchemyError, TimeoutError) as exc:
+        logger.warning("Could not read Container workflow completion (%s)", type(exc).__name__)
+        return None
 
 
 async def observe_qualifying_container(
@@ -207,7 +290,7 @@ async def observe_qualifying_container(
 
 async def reconcile_container_stop(
     http: httpx.AsyncClient, adapter: ContainersRest, management: SecretStr, worker_id: UUID,
-    *, refusal: Receipt | None = None,
+    *, refusal: Receipt | None = None, disabling: bool = False,
 ) -> bool:
     """Return true only once Bifrost settlement and registry retirement agree."""
     async with get_db_context() as db:
@@ -222,6 +305,7 @@ async def reconcile_container_stop(
         envelope = dict(pin.container_envelope)
         start = pin.container_reserved_at
         enrolled = worker.remote_hello_sequence > 0
+        canary, completed = pin.canary_job_id is not None, pin.canary_ack_at
 
     uid = str(binding.pin["uid"])
 
@@ -230,10 +314,34 @@ async def reconcile_container_stop(
     assert isinstance(deadline, int) and isinstance(hard_deadline, int)
     closed_at = envelope.get("registry_closed_at")
     if closed_at is None:
-        stopped = await binding.request(http, "stop")
+        execution_id = envelope.get("execution_id")
+        if not canary and isinstance(execution_id, str):
+            completed = await _completed_container_work(worker_id, execution_id)
+        reason: ContainerDestroyReason
+        if int(datetime.now(UTC).timestamp() * 1000) >= hard_deadline:
+            reason = "deadline"
+        elif disabling:
+            reason = "disable"
+        elif canary:
+            reason = "canary-retired"
+        else:
+            reason = "workflow-complete" if completed is not None else "drain"
+        payload: dict[str, int | str] = {"reason": reason}
+        if completed is not None:
+            payload["work_completed_at"] = int(completed.timestamp() * 1000)
+        stopped = await binding.request(http, "stop", **payload)
         if stopped.instance is None or stopped.status not in ("conflict", "pending"):
             raise ObservationPending("Container stop has no exact actor receipt")
         instance = stopped.instance
+        if stopped.destroy is not None:
+            try:
+                destroy = DestroyReceipt.model_validate(stopped.destroy)
+            except ValidationError:
+                pass
+            else:
+                if destroy.workCompletedAt is None and completed is not None:
+                    destroy.workCompletedAt = int(completed.timestamp() * 1000)
+                await _persist_actor_evidence(worker_id, instance, destroy)
         void = refusal if refusal is not None else await binding.request(http, "void")
         if void.status in ("void", "allocation-refused"):
             if void.uid != uid or void.instance != instance or void.startDeadline != deadline or void.voidedAt is None:

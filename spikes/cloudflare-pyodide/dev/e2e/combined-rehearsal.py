@@ -1623,6 +1623,7 @@ class HostedContainers(ContainerRehearsal):
                 'accepted_at', w.capacity_resource_deleted_at,
                 'settled_state', r.container_envelope->>'provider_terminal_state',
                 'settled_exit', r.container_envelope->'provider_exit_code',
+                'provider_observation', r.container_envelope->'provider_observation',
                 'has_start', r.container_envelope ? 'observed_started_at',
                 'registry_closed', r.container_envelope ? 'registry_closed_at',
                 'fatal', r.container_envelope#>>'{{guest_diagnostic,fatal_stage}}',
@@ -1666,13 +1667,27 @@ class HostedContainers(ContainerRehearsal):
                         "Failed placement differs from product settlement")
         return {"provider_state": state, "exit_code": code, "commit_to_stop_seconds": elapsed}
 
-    def observe_retired_placement(self, subject, app_path, application_id, *, canary):
+    def observe_retired_placement(self, subject, app_path, application_id, *, canary, verify_destroy=False):
         proof = wait("Container placement retirement", lambda: self.placement_settlement(subject, canary=canary),
                      self.active_window(150))
         actor = proof["actor"]
         assert isinstance(actor, str) and re.fullmatch(r"[0-9a-f]{64}", actor)
         stopped = self.provider(f"{app_path}/instances/{actor}")
         result = self.verify_stopped_placement(stopped, actor, application_id, proof)
+        if verify_destroy:
+            assert result["provider_state"] == "failed" and result["exit_code"] == 137
+            observation = proof["provider_observation"]
+            assert observation["terminal_cause"] == "bifrost-destroy"
+            destroy = observation["destroy"]
+            assert destroy["acknowledged"] is True
+            assert destroy["reason"] == ("canary-retired" if canary else "workflow-complete")
+            completed = datetime.fromisoformat(proof["committed_at"])
+            assert abs(datetime.fromisoformat(destroy["work_completed_at"]) - completed) <= timedelta(milliseconds=1)
+            assert datetime.fromisoformat(destroy["requested_at"]) >= completed
+            deployment = self.send("/api/capacity/cloudflare", method="GET")["deployment"]
+            status = deployment["container_qualification" if canary else "container_workflow"]
+            assert status["provider_observation"] == observation
+            result |= {"terminal_cause": observation["terminal_cause"], "destroy": destroy}
         evidence("hosted-placement-retirement", {"work": "canary-ack" if canary else "workflow-result", **result})
 
     @staticmethod
@@ -1680,7 +1695,7 @@ class HostedContainers(ContainerRehearsal):
         counts = application["health"]["instances"]
         assert all(type(counts.get(key)) is int and counts[key] == 0 for key in ("active", "starting"))
 
-    def run(self, plan=None, *, verify_guest_capabilities=False):
+    def run(self, plan=None, *, verify_guest_capabilities=False, verify_destroy=False):
         if plan is None:
             plan = self.plan_activation()
         baseline = self.opening_inventory(plan)
@@ -1719,7 +1734,7 @@ class HostedContainers(ContainerRehearsal):
             revision = installation["desired_revision"]
             app, = [row for row in self.inventory(root, cursor=True) if row["name"] == plan["application"]]
             app_path = f"{root}/{app['id']}"
-            self.observe_retired_placement(job, app_path, app["id"], canary=True)
+            self.observe_retired_placement(job, app_path, app["id"], canary=True, verify_destroy=verify_destroy)
             assert len(scripts) == 4 and scripts <= self.scripts()
             namespaces = owned_namespaces()
             assert len(namespaces) == 6
@@ -1738,7 +1753,7 @@ class HostedContainers(ContainerRehearsal):
             assert terminal["result"]["native"].startswith("OpenSSL")
             self.release_primary()
             assert self.sql(f"SELECT count(*) FROM execution_worker_claims WHERE subject_id='{execution}'") == 1
-            self.observe_retired_placement(execution, app_path, app["id"], canary=False)
+            self.observe_retired_placement(execution, app_path, app["id"], canary=False, verify_destroy=verify_destroy)
             revoked = self.send(approval, method="DELETE")
             assert revoked["current_revision"] is None
             self.observe_scheduler("idle-stop", settled=True)
@@ -1749,7 +1764,7 @@ class HostedContainers(ContainerRehearsal):
             self.observe_scheduler("scale-in", settled=True)
             job = self.enable()
             verify_qualification_capabilities()
-            self.observe_retired_placement(job, app_path, app["id"], canary=True)
+            self.observe_retired_placement(job, app_path, app["id"], canary=True, verify_destroy=verify_destroy)
             assert self.install()["desired_revision"] == revision and scripts <= self.scripts()
             assert owned_namespaces() == namespaces
             assert self.provider(app_path)["id"] == app["id"] and self.canaries() == 2
@@ -2149,9 +2164,9 @@ def main():
                     raise AssertionError("The trial accepted an occupied script name")
                 finally:
                     fixture.provider("/local/trial-script-collision", "DELETE", collision)
-                trial.run(plan, verify_guest_capabilities=bool(capability_mode))
+                trial.run(plan, verify_guest_capabilities=bool(capability_mode), verify_destroy=args.exercise_destroy_137)
             else:
-                trial.run(verify_guest_capabilities=bool(capability_mode))
+                trial.run(verify_guest_capabilities=bool(capability_mode), verify_destroy=args.exercise_destroy_137)
             if capability_mode:
                 events = [row for row in fixture.provider("/local/evidence") if row["kind"] == capability_mode]
                 _, _, digest = fixture.cfg["containers"]["image"].partition("@")

@@ -89,7 +89,7 @@ from src.services.worker_pool.cloudflare_containers_policy import (
     QUALIFICATION_DEFERRED_KEY,
     QUALIFICATION_DEFERRED_RELEASE_KEY,
     ContainersPolicy,
-    container_qualification_evidence,
+    container_actor_evidence,
     fleet_envelope,
     qualification_deferred,
 )
@@ -1226,7 +1226,7 @@ async def _enable(
     async def qualification_evidence() -> dict[str, Any]:
         try:
             async with timeout(0.5), get_db_context() as db:
-                evidence = await container_qualification_evidence(
+                evidence = await container_actor_evidence(
                     db, payload.installation_id, job_id=context.job_id, lease_token=context.lease_token,
                 )
         except Exception as exc:  # noqa: BLE001 - evidence cannot replace the verdict

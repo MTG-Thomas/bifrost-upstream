@@ -483,7 +483,7 @@ export class ContainerInstanceLifecycle {
         return this.ctx.blockConcurrencyWhile(async () => {
             const ticket = await this.ctx.storage.get("start-ticket");
             if (!ticket || !this.ctx.container.running) return;
-            if (Date.now() >= ticket.deadline) await this.#destroy(ticket);
+            if (Date.now() >= ticket.deadline) await this.#destroy(ticket, "deadline");
             else await this.#armProviderInactivity(ticket.deadline);
         });
     }
@@ -562,19 +562,42 @@ export class ContainerInstanceLifecycle {
         });
     }
 
-    async stop(uid) {
+    async stop(uid, reason, workCompletedAt) {
         return this.ctx.blockConcurrencyWhile(async () => {
             const ticket = await this.ctx.storage.get("start-ticket");
             if (!ticket || ticket.uid !== uid) return { status: "conflict" };
-            await this.#destroy(ticket);
-            return { status: "pending" };
+            if (!["canary-retired", "workflow-complete", "disable", "deadline", "drain"].includes(reason)) {
+                reason = "drain";
+            }
+            const destroy = await this.#destroy(ticket, reason, workCompletedAt);
+            return destroy ? { status: "pending", destroy } : { status: "pending" };
         });
     }
 
-    async #destroy(ticket) {
-        if (ticket.destroyed) return;
-        if (this.ctx.container.running) await this.ctx.container.destroy();
-        await this.ctx.storage.put("start-ticket", { ...ticket, destroyed: true });
+    async #destroy(ticket, reason, workCompletedAt) {
+        if (ticket.destroyed) return ticket.destroy;
+        let destroy = ticket.destroy;
+        if (this.ctx.container.running) {
+            const requestedAt = Date.now();
+            destroy = {
+                requestedAt, reason, acknowledged: false,
+                workCompletedAt: Number.isSafeInteger(workCompletedAt) && workCompletedAt >= 0
+                    && workCompletedAt <= requestedAt + RESERVATION_CLOCK_SKEW_MS ? workCompletedAt : null,
+            };
+            try {
+                await this.ctx.container.destroy();
+            } catch (error) {
+                try {
+                    await this.ctx.storage.put("start-ticket", { ...ticket, destroy });
+                } catch {
+                    // Diagnostic failure must preserve the original destroy error.
+                }
+                throw error;
+            }
+            destroy.acknowledged = true;
+        }
+        await this.ctx.storage.put("start-ticket", { ...ticket, destroyed: true, ...(destroy ? { destroy } : {}) });
+        return destroy;
     }
 
     async alarm() {
@@ -582,7 +605,7 @@ export class ContainerInstanceLifecycle {
             const ticket = await this.ctx.storage.get("start-ticket");
             if (!ticket || ticket.destroyed) return;
             if (Date.now() >= ticket.deadline) {
-                await this.#destroy(ticket);
+                await this.#destroy(ticket, "deadline");
             } else {
                 if (this.ctx.container.running) await this.#armProviderInactivity(ticket.deadline);
                 await this.#scheduleAlarm(ticket.deadline);

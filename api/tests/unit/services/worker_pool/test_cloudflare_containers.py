@@ -1201,6 +1201,68 @@ async def test_exact_actor_failure_before_start(observed_container, state, repor
 
 
 @pytest.mark.asyncio
+async def test_destroy_evidence_and_provider_readback_merge_for_the_same_actor(monkeypatch) -> None:
+    from src.services.worker_pool.cloudflare_containers_rest import ActorReadback
+
+    requested = datetime(2026, 11, 29, 4, 44, 15, 500000, tzinfo=UTC)
+    completed = requested - timedelta(seconds=1)
+    stopped = requested + timedelta(milliseconds=700)
+    envelope = {"provider_instance_id": "e" * 64, "registry_closed_at": 1}
+    pin = SimpleNamespace(
+        container_envelope=envelope, container_stopped_at=stopped,
+        container_reserved_at=completed - timedelta(seconds=30),
+    )
+    db = SimpleNamespace(get=AsyncMock(return_value=pin), scalar=AsyncMock(return_value=stopped))
+
+    @asynccontextmanager
+    async def database():
+        yield db
+
+    monkeypatch.setattr(cloudflare_containers_control, "get_db_context", database)
+    worker = uuid4()
+    await cloudflare_containers_control._record_actor_readback(worker, "e" * 64, ActorReadback(
+        "present", "failed", (completed - timedelta(seconds=10)).isoformat(), stopped.isoformat(), 137,
+    ))
+    assert pin.container_envelope["provider_observation"]["terminal_cause"] == "unknown"
+    await cloudflare_containers_control._record_actor_readback(
+        worker, "e" * 64, cloudflare_containers_control.DestroyReceipt(
+            requestedAt=int(requested.timestamp() * 1000), workCompletedAt=int(completed.timestamp() * 1000),
+            reason="canary-retired", acknowledged=True,
+        ),
+    )
+    await cloudflare_containers_control._record_actor_readback(worker, "e" * 64, ActorReadback("missing"))
+    assert pin.container_envelope["registry_closed_at"] == 1
+    observation = pin.container_envelope["provider_observation"]
+    assert observation["terminal_cause"] == "bifrost-destroy"
+    assert observation["get_count"] == 2 and observation["last_result"] == "missing"
+    assert observation["destroy"] == {
+        "requested_at": requested.isoformat(), "work_completed_at": completed.isoformat(),
+        "reason": "canary-retired", "acknowledged": True,
+    }
+    db.get.assert_awaited_with(CloudflareWorkerReservation, worker, with_for_update=True)
+
+
+@pytest.mark.parametrize(("seconds_after_destroy", "exit_code", "acknowledged", "expected"), [
+    (1, 137, True, "bifrost-destroy"),
+    (1, 137, False, "unknown"),
+    (-5, 137, True, "unknown"),
+    (31, 137, True, "unknown"),
+    (1, 0, True, "provider"),
+])
+def test_terminal_attribution_requires_an_acknowledged_nearby_destroy(
+    seconds_after_destroy, exit_code, acknowledged, expected,
+) -> None:
+    requested = datetime(2026, 11, 29, 4, 44, 15, tzinfo=UTC)
+    assert cloudflare_containers_control._terminal_cause({
+        "first_observed_at": None, "last_observed_at": None, "get_count": 1, "last_result": "present",
+        "state": "failed" if exit_code else "stopped", "started_at": None,
+        "stopped_at": (requested + timedelta(seconds=seconds_after_destroy)).isoformat(), "exit_code": exit_code,
+        "destroy": {"requested_at": requested.isoformat(), "reason": "deadline",
+                    "work_completed_at": None, "acknowledged": acknowledged},
+    }) == expected
+
+
+@pytest.mark.asyncio
 async def test_saturated_evidence_pool_preserves_unavailable_actor_result(observed_container, monkeypatch, caplog) -> None:
     application, row = observed_container
     error = CloudflareRestUnavailable("Provider is unavailable", status_code=503)

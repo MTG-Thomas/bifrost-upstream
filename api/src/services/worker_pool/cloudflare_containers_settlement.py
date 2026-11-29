@@ -81,6 +81,14 @@ class EnrolledContainerStop:
 BOOT_OBSERVATION_MS = 60_000
 
 
+async def _merge_settlement(db: AsyncSession, pin: CloudflareWorkerReservation, updates: dict) -> None:
+    # Read the envelope again under lock after provider I/O. An independent
+    # actor observation may have committed since the ownership snapshot.
+    await db.refresh(pin, ["container_envelope"], with_for_update=True)
+    assert pin.container_envelope is not None
+    pin.container_envelope = {**pin.container_envelope, **updates}
+
+
 async def settle_container_stop(
     db: AsyncSession, rest: ContainersRest, *, token: SecretStr,
     closure: ClosedContainerStart | VoidContainerStart | AbsentContainerStart | EnrolledContainerStop,
@@ -111,6 +119,7 @@ async def settle_container_stop(
     ):
         raise ObservationPending("Container stop does not match the durable reservation")
     envelope = dict(pin.container_envelope)
+    settlement: dict = {}
 
     instance = envelope.get("provider_instance_id")
     void = isinstance(closure, VoidContainerStart)
@@ -180,16 +189,16 @@ async def settle_container_stop(
             if observation is not None:
                 if observation.started_at is not None:
                     raise ObservationPending("An absent Container has a witnessed start")
-                envelope["provider_terminal_state"] = observation.terminal_state
+                settlement["provider_terminal_state"] = observation.terminal_state
                 if observation.exit_code is not None:
-                    envelope["provider_exit_code"] = observation.exit_code
+                    settlement["provider_exit_code"] = observation.exit_code
         else:
             await rest.observe_no_placement(token, closure.application, closure.instance_id, observer=observer)
-        pin.container_envelope = {
-            **envelope, "provider_instance_id": closure.instance_id,
+        await _merge_settlement(db, pin, {
+            **settlement, "provider_instance_id": closure.instance_id,
             ("voided_unstarted" if void else "settled_absent"): True,
             **({"allocation_refused": True} if refused else {}),
-        }
+        })
         pin.container_stopped_at = when
         worker.state = "retired"
         # Without a start or a claim the original dispatch still belongs to the
@@ -234,7 +243,7 @@ async def settle_container_stop(
             token, closure.application, instance_id=closure.instance_id, image=closure.image, not_before=authorized,
             observer=observer,
         )
-        envelope["enrolled_stop_at"] = stopped_at.isoformat()
+        settlement["enrolled_stop_at"] = stopped_at.isoformat()
         if stop is not None:
             stopped_at = stop.stopped_at
     else:
@@ -249,14 +258,14 @@ async def settle_container_stop(
             or int(stop.started_at.timestamp() * 1000) != int(closure.placement_started_at.timestamp() * 1000)
         ):
             raise ObservationPending("Container stop does not match the witnessed start")
-        envelope["observed_started_at"] = stop.started_at.isoformat()
+        settlement["observed_started_at"] = stop.started_at.isoformat()
         stopped_at = stop.stopped_at
     if stop is not None:
-        envelope["provider_terminal_state"] = stop.terminal_state
+        settlement["provider_terminal_state"] = stop.terminal_state
         if stop.exit_code is not None:
-            envelope["provider_exit_code"] = stop.exit_code
+            settlement["provider_exit_code"] = stop.exit_code
     # Intercepted bytes are not a qualified provider billing measurement.
-    pin.container_envelope = envelope
+    await _merge_settlement(db, pin, settlement)
     observed_at = await db.scalar(select(func.clock_timestamp()))
     assert observed_at is not None
     pin.container_stopped_at = max(pin.container_reserved_at, min(stopped_at, observed_at))

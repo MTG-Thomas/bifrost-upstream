@@ -422,7 +422,9 @@ test("the instance lifecycle pins the intercept and launch options, then stops a
     assert.equal(stored.get("deadline"), slot.deadline);
     t.mock.timers.setTime(slot.deadline);
     await controller().alarm();
-    assert.deepEqual(await controller().stop(slot.uid), { status: "pending" });
+    assert.deepEqual(await controller().stop(slot.uid), {
+        status: "pending", destroy: { requestedAt: slot.deadline, reason: "deadline", acknowledged: true, workCompletedAt: null },
+    });
     assert.deepEqual(events, ["intercept", "start", "idle", "idle", "idle", "destroy"]);
     assert.equal(registry().closeStart(slot.uid, actor, Date.now()).status, "pending");
 });

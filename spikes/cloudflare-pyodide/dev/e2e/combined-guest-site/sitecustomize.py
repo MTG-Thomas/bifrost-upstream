@@ -225,6 +225,19 @@ def install_startup_fault(mode):
 if init_fault := os.environ.pop("REHEARSAL_GUEST_INIT_FAULT", ""):
     install_startup_fault(init_fault)
 
+if os.getpid() == 1 and os.environ.pop("REHEARSAL_HOLD_GUEST_AFTER_WORK", "") == "1":
+    import asyncio
+
+    from src.worker.remote import launcher
+
+    shutdown = launcher._shutdown_launcher
+
+    async def await_provider_destroy(*args, **kwargs):
+        await shutdown(*args, **kwargs)
+        await asyncio.Event().wait()
+
+    launcher._shutdown_launcher = await_provider_destroy
+
 if os.getpid() == 1 and (generation := os.environ.pop("REHEARSAL_FAIL_GUEST_AFTER_HELLO", "")) in ("1", "2"):
     from websockets.exceptions import ConnectionClosed
 

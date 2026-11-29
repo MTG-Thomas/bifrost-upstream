@@ -196,7 +196,10 @@ async def _reconcile_containers(
                 ExecutionWorker.id == worker_id, ExecutionWorker.state.in_(("reserved", "starting", "ready")),
             ).values(state="draining"))
         try:
-            await reconcile_container_stop(http, adapter, management, worker_id)
+            await reconcile_container_stop(
+                http, adapter, management, worker_id,
+                disabling=installation.desired_state != "enabled" or installation.desired_revision != binding.revision,
+            )
         except ObservationPending:
             pass  # A readback may still be settling. Revisit at the next pass.
 

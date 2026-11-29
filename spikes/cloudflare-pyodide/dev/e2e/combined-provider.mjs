@@ -170,7 +170,8 @@ function containerRuntime(item) {
                         throw new Error("Unpinned local Docker start");
                     }
                     native.start({...options, image: native.images["bifrost-linux"],
-                        env: {...options.env, ...${JSON.stringify(item.guestFatalMode === 'off' ? {}
+                        env: {...options.env, ...${JSON.stringify(item.destroyExit137
+                          ? {REHEARSAL_HOLD_GUEST_AFTER_WORK: '1'} : {})}, ...${JSON.stringify(item.guestFatalMode === 'off' ? {}
                           : guestInitFaults.includes(item.guestFatalMode) || hostedCapabilityModes.includes(item.guestFatalMode)
                             ? {REHEARSAL_GUEST_INIT_FAULT: item.guestFatalMode} : {
                             REHEARSAL_FAIL_GUEST_AFTER_HELLO: item.guestFatalMode === 'reconnect' ? '2' : '1',
@@ -478,9 +479,9 @@ async function provider(req, res) {
       }
     }
     if (destroyExit137 && container && response.ok && capacity[2] === '/v1/stop') {
-      const {instance, status} = JSON.parse(output);
+      const {instance, status, destroy} = JSON.parse(output);
       const record = placements.get(instance);
-      if (record && ['conflict', 'pending'].includes(status)) {
+      if (record && status === 'pending' && destroy?.acknowledged === true) {
         assert.equal(record.application, application.id);
         assert.equal(record.uid, JSON.parse(body).pin.uid);
         if (!record.destroyExit137) event('destroy-137', {exit_code: 137});
@@ -742,6 +743,7 @@ async function provider(req, res) {
       const owner = meta.bindings.find(({name: key}) => key === 'BIFROST_CAPACITY_OWNER').text;
       workers.set(name, {name, meta, modules, owner, deployment: randomUUID(), version: randomUUID(),
         guestFatalMode: meta.containers?.length ? guestFatalMode : 'off',
+        destroyExit137: meta.containers?.length > 0 && destroyExit137,
         endpoint: {enabled: false, previews_enabled: false},
         namespaces: Object.entries(meta.exports)
           .filter(([, value]) => !meta.containers?.length || value.type === 'durable-object').map(([exported]) =>

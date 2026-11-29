@@ -115,9 +115,9 @@ export class ContainerLauncher extends DurableObject {
         return { ...result, instance: lifecycle.instance };
     }
 
-    async stop(uid) {
+    async stop(uid, reason, workCompletedAt) {
         const lifecycle = this.lifecycle(uid);
-        return { ...await lifecycle.stop(uid), instance: lifecycle.instance };
+        return { ...await lifecycle.stop(uid, reason, workCompletedAt), instance: lifecycle.instance };
     }
 
     async closeAbsent(uid, observedAbsentAt) {
@@ -160,7 +160,7 @@ export default {
                         revision: Number(env.CONTAINERS_REVISION), release_digest: env.CONTAINERS_RELEASE,
                     });
                 }
-                case "/v1/stop": return Response.json(await actor().stop(uid));
+                case "/v1/stop": return Response.json(await actor().stop(uid, data.reason, data.work_completed_at));
                 case "/v1/void": return Response.json(await registry().voidUnstarted(pin, instance));
                 case "/v1/observe-start": return Response.json(await registry().observeStart(uid, instance, data.started_at));
                 case "/v1/close-absent": return Response.json(await actor().closeAbsent(uid, data.observed_absent_at));

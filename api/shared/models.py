@@ -160,20 +160,36 @@ ContainerActorState = Literal[
     "provisioning", "running", "stopping", "unhealthy", "unknown", "failed", "stopped", "inactive",
 ]
 ContainerActorReadResult = Literal["present", "missing", "unavailable", "mismatch"]
+ContainerDestroyReason = Literal["canary-retired", "workflow-complete", "disable", "deadline", "drain"]
+
+
+class ContainerDestroyObservation(TypedDict):
+    requested_at: str
+    reason: ContainerDestroyReason
+    work_completed_at: str | None
+    acknowledged: bool
 
 
 class ContainerActorObservation(TypedDict):
-    first_observed_at: str
-    last_observed_at: str
+    first_observed_at: str | None
+    last_observed_at: str | None
     get_count: int
-    last_result: ContainerActorReadResult
+    last_result: ContainerActorReadResult | None
     state: ContainerActorState | None
     started_at: str | None
     stopped_at: str | None
     exit_code: int | None
+    destroy: NotRequired[ContainerDestroyObservation]
+    terminal_cause: NotRequired[Literal["bifrost-destroy", "provider", "unknown"]]
 
 
-class ContainerQualificationEvidence(TypedDict, total=False):
+class ContainerPlacementEvidence(TypedDict, total=False):
+    provider_terminal_state: str
+    provider_exit_code: int
+    provider_observation: ContainerActorObservation
+
+
+class ContainerQualificationEvidence(ContainerPlacementEvidence, total=False):
     """Signed diagnostics and terminal placement observations, present as recorded."""
 
     stage: str
@@ -190,9 +206,6 @@ class ContainerQualificationEvidence(TypedDict, total=False):
     close_code: int
     close_category: str
     close_generation: int
-    provider_terminal_state: str
-    provider_exit_code: int
-    provider_observation: ContainerActorObservation
 
 
 class CloudflareDeploymentEvidence(BaseModel):
@@ -204,6 +217,7 @@ class CloudflareDeploymentEvidence(BaseModel):
     ingress_verified_at: datetime | None = None
     signed_canary_at: datetime | None = None
     container_qualification: ContainerQualificationEvidence | None = None
+    container_workflow: ContainerPlacementEvidence | None = None
     container_qualification_evidence_error: Literal["ValidationError"] | None = None
 
 

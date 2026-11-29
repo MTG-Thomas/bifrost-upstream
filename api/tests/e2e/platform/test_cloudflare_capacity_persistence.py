@@ -5816,6 +5816,27 @@ async def test_capacity_reports_overdue_unsettled_containers(db_session, install
         installation.desired_state = "disconnected"
         await db_session.flush()
         stopped_at = datetime.now(UTC) + timedelta(seconds=2)
+        observe_instance_stop = adapter.observe_instance_stop
+        latest_observation = {
+            "first_observed_at": now.isoformat(), "last_observed_at": now.isoformat(), "get_count": 2,
+            "last_result": "present", "state": "running", "started_at": started_at.isoformat(),
+            "stopped_at": None, "exit_code": None,
+        }
+
+        async def observe_and_refresh_evidence(*args, **kwargs):
+            stop = await observe_instance_stop(*args, **kwargs)
+            pin = await db_session.get(CloudflareWorkerReservation, workers[0])
+            assert pin is not None and pin.container_envelope is not None
+            # Model an observer committing during the provider read, outside
+            # the settlement's ORM snapshot.
+            await db_session.execute(update(CloudflareWorkerReservation).where(
+                CloudflareWorkerReservation.worker_id == workers[0],
+            ).values(container_envelope={
+                **pin.container_envelope, "provider_observation": latest_observation,
+            }).execution_options(synchronize_session=False))
+            return stop
+
+        adapter.observe_instance_stop = observe_and_refresh_evidence
         await settle_container_stop(db_session, adapter, token=token, closure=closure)
         management_available = False
         await settle_container_stop(db_session, adapter, token=token, closure=closure)
@@ -5825,6 +5846,7 @@ async def test_capacity_reports_overdue_unsettled_containers(db_session, install
     stopped_worker = await db_session.get(ExecutionWorker, workers[0])
     assert stopped_worker is not None and stopped_worker.ended_at == settled.container_stopped_at
     assert settled.container_envelope["fixed_usd"] == "0.01"
+    assert settled.container_envelope["provider_observation"] == latest_observation
     status = await get_cloudflare_capacity_status(db_session, _platform_operator())
     assert status.installation is not None and status.installation.owned_resources_pending == 1
 
