@@ -2,7 +2,7 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc08 candidate is `15cd01bde1b51fe53e49e1f59e2d8412c3476eb9`
+The rc08 candidate is `c860fa5fc4a1fbb2d39b94236be04cf936335e19`
 on local branch `t3/cloudflare-release-rc08`, for tag
 `v2.0.0-rc.2026112802`. It adds pre-hello startup classification and retains
 exact-actor provider observations through retirement and Disconnect.
@@ -12,10 +12,79 @@ and the limits of the local reproduction.
 
 The approved release body is byte-identical (blob `e4d7f006`). The tag pins
 the tested commit before this documentation receipt. The candidate's copy
-of this file names the earlier rc08 checkpoint `7786416b9`. Use this receipt for
+of this file names the earlier rc08 candidate `15cd01bde`. Use this receipt for
 the exact tag target and commands.
 
-## RC08 Verification
+## RC08 Review Follow-up
+
+Settlement collects observations in memory and persists them after releasing
+its worker lock and database session. Actor evidence writes are bounded and
+best-effort. A provider read failure keeps its original exception even if the
+evidence write also fails. The qualification poll releases its session before
+the optional actor read. A failed post-spawn setup kills the guest before
+reaping it. Startup exit 54 is limited to launcher setup, and the Capacity
+panel shows the settled state and exit code when the last read has no values.
+
+The CT128 command ledger for `c860fa5fc` is
+`/tmp/bifrost-rc08-c860fa5fc-suite-control` on Proxmox. The focused selection
+passed 422 tests, including DTO parity and the CLI contract fingerprint.
+The pressure and persistence selections passed 2 and 8 cases. The complete
+filtered platform suite passed 393 tests. Backend unit tests passed 14,857
+tests and 148 subtests. API quality, client TypeScript, and client lint
+passed, as did all 4,518 Vitest tests. The runner, Node, and direct Docker
+startup checks passed 27, 27, and 14 checks.
+
+The new `--exercise-guest-init-fault post-spawn-seccomp` rehearsal recorded
+a real child killed by SIGKILL and reaped. The supervisor then enrolled its
+diagnostic-only session and sent signed `keepcaps-enable` /
+`PermissionError` / `EPERM` evidence. The provider recorded exit 39.
+Disconnect verified absence with no live ledger rows.
+All 19 hosted-shaped modes passed, with 20 closing inventory receipts
+confirming no trial resources or foreign drift.
+
+The single full `./test.sh e2e` run on the follow-up candidate passed
+3,023 tests with 40 existing skips (02:17:00–03:35:32 UTC). CT128 was
+idle at launch with 8,864 MiB available. Across 153 samples, available
+memory reached a minimum of 5,186 MiB in CT128 and 16,362 MiB on Proxmox.
+The transcript and JUnit report are on CT128 at
+`/tmp/bifrost-rc08-c860fa5fc-full.log` and
+`/tmp/bifrost-rc08-c860fa5fc-full-artifacts/test-results.xml`.
+
+### Workers Prewarm Timeout
+
+The original filtered run on `15cd01bde` passed 391 cases and timed out in the
+Workers prewarm burst case while waiting for four preparations. PostgreSQL
+canceled the scoped admission and spend query at 20:04:45 UTC. The private test
+database excludes concurrent executors and data left by earlier cases.
+
+An instrumented run in the original filtered order passed all 392 cases. The
+scoped query cost was 507.45 with a JIT threshold of 100,000. Neither the
+default plan nor the JIT-off control used JIT, and execution took under 2 ms
+in both. The timings identify a normally fast query under this fixture.
+
+The regression test adds 350 ms to each real scoped spend read while its
+transaction holds the installation's activity row. Four concurrent bookings
+therefore need more than the one-second I/O budget they start together, even
+though each booking can finish within that budget on its own. Before the fix,
+the test timed out at the same four-preparation assertion. PostgreSQL logged
+a canceled scoped spend read and a canceled upsert waiting on the activity
+row. The original log captured the cancellation without wait durations, so
+it cannot identify which transaction first delayed that run.
+
+Commit `4398c8c3d` queues bookings from the same launcher within their existing
+preparation deadline. Each booking starts the unchanged one-second I/O timer
+after it reaches the front of that queue. The bridge rechecks session
+ownership before booking and still leaves the control send lock available.
+The ledger remains the authority across launchers. Both prewarm cases passed
+with the pressure fixture on that repair commit. The original test deadlines
+and meter assertions were preserved. The focused, filtered, and full suites
+on the follow-up candidate also passed both prewarm cases.
+
+The ordered instrumented log and pre-fix pressure transcript are on CT128 at
+`/tmp/bifrost-rc08-prewarm-instrumented-filtered-after-setup.log` and
+`/tmp/bifrost-rc08-prewarm-pressure-red.log`.
+
+## Initial RC08 Verification
 
 The published rc07 Linux image reached READY locally with the hosted
 capability mask, a one-CPU quota, and a 4 GiB memory limit. A second run
@@ -44,7 +113,7 @@ failure. The fixture advertised no handlers and correctly received
 WebSocket 1008 under the new gate. The final candidate gives that static
 test a normal workflow handler. The managed diagnostic-only exception
 remains restricted to signed Container releases.
-The corrected TLS test passed on the final candidate. TypeScript, lint,
+The corrected TLS test passed on `15cd01bde`. TypeScript, lint,
 and all 4,517 client unit tests also passed on that SHA.
 `./test.sh client e2e` passed all 227 Playwright tests.
 `./test.sh unit` passed 14,849 tests and 148 subtests, with 71 deselected.
@@ -55,9 +124,9 @@ Real seccomp tests refused bounding-set bits 0 and 1, respectively. Both
 recorded a signed `bounding-drop` / `PermissionError` / `EPERM` diagnostic
 and provider exit 37 before Disconnect.
 
-The final CT128 runs are tracked in
+The initial candidate's CT128 runs are tracked in
 `/tmp/bifrost-rc08-15cd01bde-suite-control` on the Proxmox host.
-The final `./test.sh e2e` run passed 3,022 tests with 40 skips
+Its full `./test.sh e2e` run passed 3,022 tests with 40 skips
 (22:12:07–23:40:27 UTC). CT128 was idle at launch with 8,921 MiB
 available. Across 170 samples, available memory reached a minimum of
 5,021 MiB in CT128 and 12,349 MiB on Proxmox. The app publish,
@@ -66,17 +135,8 @@ The transcript and JUnit report are on CT128 at
 `/tmp/bifrost-rc08-15cd01bde-full.log` and
 `/tmp/bifrost-rc08-15cd01bde-full-artifacts/test-results.xml`.
 
-`./test.sh tests/e2e/platform -k "cloudflare or worker_pool or remote"`
-passed 391 tests and timed out in the Workers prewarm burst test while
-waiting for all four preparations. That case
-constructs the Workers bridge directly and does not exercise the new
-Container hello or actor observer. PostgreSQL logged a cancellation of the
-scoped admission and spend query at 20:04:45 UTC, between the database
-clones for the burst and concurrent-budget cases. The bridge gives that
-preparation I/O one second, but the retained log does not establish why
-the query didn't finish. Both prewarm cases passed in the focused
-diagnostic and full backend runs on this SHA. The filtered failure
-remains open. The test's timeout and assertions were preserved.
+Both prewarm cases passed in that full run. The earlier filtered failure
+and its repair are recorded above.
 
 ## RC07 Verification
 
@@ -286,9 +346,9 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026112802 15cd01bde1b51fe53e49e1f59e2d8412c3476eb9 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026112802^{commit}')" = 15cd01bde1b51fe53e49e1f59e2d8412c3476eb9 || exit 1
-git -c push.followTags=false push personal 15cd01bde1b51fe53e49e1f59e2d8412c3476eb9:refs/heads/trial/cloudflare-containers-20261124
+git tag -a v2.0.0-rc.2026112802 c860fa5fc4a1fbb2d39b94236be04cf936335e19 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026112802^{commit}')" = c860fa5fc4a1fbb2d39b94236be04cf936335e19 || exit 1
+git -c push.followTags=false push personal c860fa5fc4a1fbb2d39b94236be04cf936335e19:refs/heads/trial/cloudflare-containers-20261124
 git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112802:refs/tags/v2.0.0-rc.2026112802
 ```
 
