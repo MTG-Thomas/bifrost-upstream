@@ -61,34 +61,48 @@ enabled workflow and Scale In, then goes directly to Disconnect.
 
 ## RC10 Verification
 
-The first rc10 candidate (`35f7f9f4c`) passed focused verification. All checks ran
-against local stubs, Miniflare, Docker, and the disposable database.
+CT128 verified candidate `09f8a3c84` with the committed source.
+Backend tests bind-mounted that source into the cached test image.
+The browser run built the client from the candidate source. Local Container
+rehearsals used the same source with Miniflare, a deterministic provider
+stub, and a Docker guest.
 
 | Check | Result |
 | --- | --- |
 | Focused API and contract tests | 542 passed |
-| Container capacity persistence | 11 passed |
+| Focused Container capacity persistence | 30 passed |
+| Filtered Cloudflare, worker pool and remote platform e2e | 394 passed |
 | `./test.sh quality api` | Passed |
+| `./test.sh unit` | 14,888 passed, 148 subtests passed, 71 deselected |
+| `./test.sh e2e` | 3,024 passed, 40 skipped |
+| Client `npm run tsc && npm run lint && npm test` | Passed, including 4,520 Vitest tests in 669 files |
+| `./test.sh client e2e` | 227 passed |
 | Container runner tests | 34 passed |
 | Container registry, relay and guest hook Node tests | 27 passed |
 | Docker guest startup cases | 14 passed |
-| Native start rejection | Replacement qualified with `transient-native-rejection` and a recorded `TimeoutError` |
-| Native start returned, placement missing once | Replacement qualified with `placement-never-visible` |
-| Native start returned, both placements missing | `CF_CONTAINERS_UNVERIFIED` after exactly two reservations |
+| Hosted-shaped local rehearsal modes | 24 passed, with 25 clean closing inventories |
+
+| Native start rehearsal | Result |
+| --- | --- |
+| Start rejected | Replacement qualified with `transient-native-rejection` and a recorded `TimeoutError` |
+| Start returned, placement missing once | Replacement qualified with `placement-never-visible` |
+| Start returned, both placements missing | `CF_CONTAINERS_UNVERIFIED` after exactly two reservations |
 | Canary ran and failed | `CF_CONTAINERS_UNVERIFIED` after one reservation |
 | Completed work reported `failed/137` after destroy | Passed |
 
-The first candidate passed the full unit suite (14,888 tests). Its
-filtered platform e2e run found that the new replacement fence also blocked
-requalification after a previously successful pending proof became invalid.
-Two diagnostics assertions also omitted the additive per-canary history.
-The corrected candidate preserves requalification only after a pending
+The first candidate's filtered e2e run found that the replacement fence
+also blocked requalification after a previously successful pending proof
+became invalid. Two diagnostics assertions omitted the additive per-canary
+history. The corrected candidate preserves requalification after a pending
 proof with ACK and SDK evidence has settled and retired. The absence retry
-still requires its own exact actor and lease evidence.
+still requires its own exact actor and lease evidence. All three cases
+passed on the corrected candidate in focused, filtered, and full e2e.
 
-The corrected candidate's CT128 run is tracked in
-`/tmp/bifrost-rc10-09f8a3c84-suite-control` on the test host.
-Full-suite and remaining rehearsal results are pending.
+The full backend and browser runs started with 8,921 MiB and 8,730 MiB
+available on CT128, respectively. Their sampled minima were 4,962 MiB and
+5,761 MiB. The command ledger is
+`/tmp/bifrost-rc10-09f8a3c84-suite-control` on Proxmox. CT128 logs and
+artifacts use `/tmp/bifrost-rc10-09f8a3c84-*`.
 
 ## RC09 Verification
 
