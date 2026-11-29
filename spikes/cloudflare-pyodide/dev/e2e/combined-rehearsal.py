@@ -1509,12 +1509,14 @@ class HostedContainers(ContainerRehearsal):
     def record_enable_failure(self, state):
         result = state.get("result") or {}
         qualification = result.get("container_qualification")
+        attempts = result.get("container_qualification_attempts") or []
         evidence_error = result.get("container_qualification_evidence_error")
         if qualification is None:
             try:
                 status = self.send("/api/capacity/cloudflare", method="GET")
                 deployment = status.get("deployment") or {}
                 qualification = deployment.get("container_qualification")
+                attempts = attempts or deployment.get("container_qualification_attempts", [])
                 evidence_error = evidence_error or deployment.get("container_qualification_evidence_error")
             except (AssertionError, OSError, RuntimeError, ValueError):
                 # Evidence collection must not delay teardown beyond one request
@@ -1530,7 +1532,7 @@ class HostedContainers(ContainerRehearsal):
             **({"qualification_evidence_error": True} if evidence_error else {}),
             "code": result.get("code") or (state.get("error") or {}).get("code"),
             "canary_failure": result.get("canary_failure"),
-            "container_qualification_attempts": result.get("container_qualification_attempts", []),
+            "container_qualification_attempts": attempts,
             "container_qualification": ({key: qualification[key] for key in fields if key in qualification}
                                         | self.actor_evidence(qualification))
             if isinstance(qualification, dict) else None,

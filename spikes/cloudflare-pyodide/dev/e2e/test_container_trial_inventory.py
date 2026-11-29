@@ -372,6 +372,16 @@ class EnableDeadlineTests(unittest.TestCase):
         self.assertEqual(self.trial.send.call_count, 3)
         self.assertEqual(self.trial.observe_scheduler.call_count, 3)
 
+    def test_enable_accepts_a_settled_replacement_within_the_trial_cap(self):
+        result = {"outcome": "enabled", "container_qualification_attempts": [
+            {"attempt": 1}, {"attempt": 2, "retry_reason": "placement-never-visible"},
+        ]}
+        self.trial.send = Mock(return_value={"status": "succeeded", "result": result, "attempt": 1})
+        self.trial.canaries.side_effect = [2, 2, 2]
+        self.assertEqual(self.trial.completed("job", "enabled"), result)
+        self.assertEqual(self.trial.enable_attempts, [1])
+        self.trial.send.assert_called_once_with("/api/platform-jobs/job", method="GET")
+
     def test_enable_stops_on_the_first_terminal_failure(self):
         for status in ("requires_action", "failed"):
             with self.subTest(status=status):
@@ -400,7 +410,8 @@ class EnableDeadlineTests(unittest.TestCase):
         }
         self.trial.send = Mock(side_effect=[
             {"status": "queued", "error": {"code": "CF_CONTAINERS_CLEANUP_PENDING"}},
-            {"deployment": {"container_qualification": {**qualification, "raw_reason": "private"}}},
+            {"deployment": {"container_qualification": {**qualification, "raw_reason": "private"},
+                            "container_qualification_attempts": [{"attempt": 1}]}},
             None,
         ])
         with patch.object(runner, "evidence") as emit:
@@ -408,6 +419,7 @@ class EnableDeadlineTests(unittest.TestCase):
                 self.trial.completed("job", "enabled", window=self.trial.enable_result_seconds)
         emit.assert_called_once_with("hosted-shaped-enable-failed", {
             "code": "CF_CONTAINERS_CLEANUP_PENDING", "canary_failure": None,
+            "container_qualification_attempts": [{"attempt": 1}],
             "container_qualification": qualification,
         })
         self.trial.send.assert_called_with("/api/platform-jobs/job/cancel")
