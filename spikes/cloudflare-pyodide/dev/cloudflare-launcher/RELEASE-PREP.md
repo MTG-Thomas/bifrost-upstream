@@ -2,12 +2,15 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc10 candidate is `09f8a3c8457feecc8c53b04bcde93d35312ffc2e` on local branch
+The rc10 candidate is `707b85681f2eeb432b38333150d88e253a727ab6` on local branch
 `t3/cloudflare-release-rc10`, for tag `v2.0.0-rc.2026113001`.
 The approved release body is byte-identical at blob `e4d7f006`.
-The candidate tree's copy of this file names an earlier rc10 commit. This receipt pins the
-tested rc10 commit. The capacity and SDK protocols, minimum CLI version
-and database schema are unchanged from rc09.
+The candidate tree's copy of this file names an earlier rc10 commit.
+Capacity protocol 2 gains additive `nativeStart` evidence negotiated by
+`observe_start_outcome`. The actor awaits native `start()` to capture
+its result. The numeric capacity and SDK protocol versions, minimum CLI
+version, and database schema remain at their rc09 values. The CLI displays
+destroy evidence as opaque JSON, including the new `late-placement` reason.
 
 ## RC10 Evidence and Qualification
 
@@ -48,18 +51,41 @@ additional signals is required.
   contradictory exact read. A single 404 provides no replacement authority.
 
 The second reservation goes through the existing quota, spend and seat
-admission. Admission leaves time for qualification, retirement, and the
-Workers witness before the original Enable deadline. The durable job cap
-is two. Enrolled or observed runtime failures retain the existing terminal
-qualification behavior. The Capacity evidence and PlatformJob result keep
-both attempts and the replacement reason. The generic PlatformJob retry
-history continues to describe whole job attempts.
+admission. Before booking it, Enable waits for the first pin's full hard
+deadline plus three seconds of clock skew. The deadline includes the
+start window, runtime allocation, and cleanup allowance. Enable releases
+the transaction during the wait and rechecks the original lease, current
+capacity, and exact-actor evidence before booking. The remaining time
+must fit qualification, retirement, and the Workers witness before the
+original Enable deadline.
+
+The actor's scheduled alarm and start replay destroy a running placement
+behind a destroyed ticket. A separate `late-placement` receipt preserves
+the original stop evidence. Enable reads the exact retired actor's
+advisory receipt before starting the replacement.
+
+The replacement intentionally bypasses the first reservation's five-minute
+qualification cooldown. Booking it records the second attempt and sets
+the cooldown to ten minutes from the new booking. Successful qualification
+clears the cooldown. The durable job cap is two. Enrolled or observed
+runtime failures retain the existing terminal qualification behavior.
+Capacity and the PlatformJob result keep both attempts and the replacement
+reason. The generic PlatformJob retry history describes whole job attempts.
 
 The hosted runner enforces its two-canary total in the installation policy.
 If a replacement consumes that allowance, the trial can finish the
 enabled workflow and Scale In, then goes directly to Disconnect.
 
-## RC10 Verification
+## RC10 Review Verification
+
+The exact candidate's verification is in progress. The CT128 command
+ledger is `/tmp/bifrost-rc10-707b85681-suite-control` on Proxmox.
+The initial review-fixture assertion treated the runtime allocation of
+121 seconds as the full deadline. The signed pin also includes its
+start allowance and the release's cleanup allowance. The corrected
+test reads the stored envelope and checks the deadline plus skew.
+
+## Earlier RC10 Verification
 
 CT128 verified candidate `09f8a3c84` with the committed source.
 Backend tests bind-mounted that source into the cached test image.
@@ -510,9 +536,9 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026113001 09f8a3c8457feecc8c53b04bcde93d35312ffc2e -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026113001^{commit}')" = 09f8a3c8457feecc8c53b04bcde93d35312ffc2e || exit 1
-git -c push.followTags=false push personal 09f8a3c8457feecc8c53b04bcde93d35312ffc2e:refs/heads/trial/cloudflare-containers-20261124
+git tag -a v2.0.0-rc.2026113001 707b85681f2eeb432b38333150d88e253a727ab6 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026113001^{commit}')" = 707b85681f2eeb432b38333150d88e253a727ab6 || exit 1
+git -c push.followTags=false push personal 707b85681f2eeb432b38333150d88e253a727ab6:refs/heads/trial/cloudflare-containers-20261124
 git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026113001:refs/tags/v2.0.0-rc.2026113001
 ```
 
