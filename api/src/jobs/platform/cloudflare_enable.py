@@ -705,19 +705,21 @@ async def _qualify_container_revision(
             return
         next_actor_read = now + 2
         try:
-            await observe_qualifying_container(adapter, management_token, reserved.worker_id, instance_id)
+            async with timeout(2):
+                await observe_qualifying_container(adapter, management_token, reserved.worker_id, instance_id)
         except (ObservationPending, CloudflareRestUnavailable, httpx.TransportError, OwnershipConflict,
-                CloudflareManagementDenied, SQLAlchemyError):
+                CloudflareManagementDenied, SQLAlchemyError, TimeoutError):
             pass  # The diagnostic read cannot attest readiness or settle the actor.
 
     try:
         async with timeout(CANARY_DEADLINE_SECONDS):
             while verified is None:
+                pending_actors: list[str] = []
                 async with get_db_context() as db:
                     verified = await verify_container_egress(
                         db, http, installation_id=payload.installation_id, revision=payload.revision,
                         release_digest=release.digest, origin=origin, probe_worker_id=reserved.worker_id,
-                        observe_actor=observe_actor,
+                        observe_actor=pending_actors.append,
                     )
                     if verified is None:
                         witness = (await db.execute(select(
@@ -733,6 +735,10 @@ async def _qualify_container_revision(
                                 ("launcher", "connection_lost"), ("proof", "unavailable"),
                             }:
                                 break
+                # The passive management read uses its own database
+                # checkout after the qualification transaction exits.
+                for instance_id in pending_actors:
+                    await observe_actor(instance_id)
                 if verified is None:
                     await sleep(0.5)
     except TimeoutError:

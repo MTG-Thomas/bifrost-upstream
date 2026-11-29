@@ -680,7 +680,7 @@ async def test_owned_egress_probe_challenges_scope_and_requires_api_witness(case
         })
 
     proof = None
-    observe_actor = AsyncMock()
+    observe_actor = Mock()
     async with httpx.AsyncClient(transport=httpx.MockTransport(probe), follow_redirects=True) as client:
         with (
             patch("src.services.worker_pool.cloudflare_containers_egress.open_credential", return_value=token),
@@ -697,9 +697,9 @@ async def test_owned_egress_probe_challenges_scope_and_requires_api_witness(case
     else:
         assert proof is None
     if case == "pending-actor":
-        observe_actor.assert_awaited_once_with("e" * 64)
+        observe_actor.assert_called_once_with("e" * 64)
     else:
-        observe_actor.assert_not_awaited()
+        observe_actor.assert_not_called()
 
 
 @pytest.mark.asyncio

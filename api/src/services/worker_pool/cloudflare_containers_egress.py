@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -199,7 +199,7 @@ def current_container_application(installation: CloudflareInstallation, revision
 async def _probe_container_egress(
     db: AsyncSession, http: httpx.AsyncClient, *, installation_id: UUID, revision: int,
     release_digest: str, origin: str, probe_worker_id: UUID,
-    observe_actor: Callable[[str], Awaitable[None]] | None = None,
+    observe_actor: Callable[[str], None] | None = None,
 ) -> ContainerEgressObservation | None:
     installation = await db.get(CloudflareInstallation, installation_id, populate_existing=True)
     scope = await db.get(CloudflareCapacityScope, (installation_id, CONTAINERS_SCOPE, revision), populate_existing=True)
@@ -253,7 +253,7 @@ async def _probe_container_egress(
         report = ProbeReport.model_validate_json(payload, strict=True)
     except ValidationError:
         if observe_actor is not None:
-            await _observe_pending_actor(payload, observe_actor)
+            _observe_pending_actor(payload, observe_actor)
         return None
     if report.nonce != nonce or report.worker_id != probe_worker_id:
         raise ContainerEgressMismatch("Container probe identity changed")
@@ -277,7 +277,7 @@ async def _probe_container_egress(
     )
 
 
-async def _observe_pending_actor(payload: bytes, observe_actor: Callable[[str], Awaitable[None]]) -> None:
+def _observe_pending_actor(payload: bytes, observe_actor: Callable[[str], None]) -> None:
     try:
         pending = json.loads(payload)
     except (ValueError, RecursionError):
@@ -285,13 +285,13 @@ async def _observe_pending_actor(payload: bytes, observe_actor: Callable[[str], 
     if isinstance(pending, dict) and pending.get("status") in ("pending", "observed"):
         actor = pending.get("instance")
         if isinstance(actor, str) and re.fullmatch(r"[a-f0-9]{64}", actor):
-            await observe_actor(actor)
+            observe_actor(actor)
 
 
 async def verify_container_egress(
     db: AsyncSession, http: httpx.AsyncClient, *, installation_id: UUID, revision: int,
     release_digest: str, origin: str, probe_worker_id: UUID,
-    observe_actor: Callable[[str], Awaitable[None]] | None = None,
+    observe_actor: Callable[[str], None] | None = None,
 ) -> VerifiedEgress | None:
     """Challenge the authenticated scope and independently witness signed control."""
     try:
