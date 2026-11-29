@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -23,6 +24,9 @@ from src.models.contracts.notifications import (
     NotificationUpdate,
 )
 from src.models.contracts.platform_jobs import (
+    PLATFORM_JOB_ERROR_CODE_PATTERN,
+    PlatformJobAttemptErrorClass,
+    PlatformJobAttemptFailure,
     PlatformJobError,
     PlatformJobProgress,
     PlatformJobPublic,
@@ -130,6 +134,9 @@ def platform_job_to_public(job: PlatformJob) -> PlatformJobPublic:
         can_cancel=can_cancel,
         result=job.result,
         error=error,
+        prior_attempt_failures=[
+            PlatformJobAttemptFailure.model_validate(entry) for entry in (job.prior_attempt_failures or [])
+        ],
         notification_id=job.notification_id,
         memory_required_bytes=job.memory_required_bytes,
         memory_start_bytes=job.memory_start_bytes,
@@ -502,6 +509,21 @@ async def checkpoint_platform_job(
     return True
 
 
+def record_platform_job_retry(
+    job: PlatformJob, error_code: str, error_class: PlatformJobAttemptErrorClass,
+) -> None:
+    """Record the current failure while the caller holds its retry transition lock."""
+    limit = job.max_attempts - 1
+    if not 1 <= job.attempt <= limit:
+        return
+    entry = PlatformJobAttemptFailure(
+        attempt=job.attempt,
+        error_code=error_code if re.fullmatch(PLATFORM_JOB_ERROR_CODE_PATTERN, error_code) else "job_failed",
+        error_class=error_class,
+    )
+    job.prior_attempt_failures = [*(job.prior_attempt_failures or []), entry.model_dump()][-limit:]
+
+
 async def retry_platform_job_failure(
     job_id: UUID, lease_token: UUID, failure: Any, *,
     enabled: bool, retry_delay: tuple[timedelta, ...] = (),
@@ -529,6 +551,7 @@ async def retry_platform_job_failure(
             job.completed_at = _now()
             job.error_retryable = False
         else:
+            record_platform_job_retry(job, failure.code, "handler_failure")
             job.status = "queued"
             job.phase = "Retrying after recoverable failure"
             delay = retry_delay[min(job.attempt, len(retry_delay)) - 1] if retry_delay else timedelta(0)

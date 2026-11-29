@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,6 +30,16 @@ class PlatformJobError(BaseModel):
     code: str
     message: str
     retryable: bool = False
+
+
+PlatformJobAttemptErrorClass = Literal["handler_failure", "runner_loss"]
+PLATFORM_JOB_ERROR_CODE_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]{0,99}$"
+
+
+class PlatformJobAttemptFailure(BaseModel):
+    attempt: int = Field(ge=1)
+    error_code: str = Field(pattern=PLATFORM_JOB_ERROR_CODE_PATTERN)
+    error_class: PlatformJobAttemptErrorClass
 
 
 class PlatformJobAccepted(BaseModel):
@@ -67,6 +77,7 @@ class PlatformJobPublic(BaseModel):
     can_cancel: bool
     result: dict[str, Any] | None = None
     error: PlatformJobError | None = None
+    prior_attempt_failures: list[PlatformJobAttemptFailure] = Field(default_factory=list)
     notification_id: UUID | None = None
     memory_required_bytes: int | None = None
     memory_start_bytes: int | None = None

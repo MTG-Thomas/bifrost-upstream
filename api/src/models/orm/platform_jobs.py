@@ -91,6 +91,7 @@ class PlatformJob(Base):
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_retryable: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    prior_attempt_failures: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
 
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=2)

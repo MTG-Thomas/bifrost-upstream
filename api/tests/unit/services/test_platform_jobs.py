@@ -460,6 +460,46 @@ async def test_handler_failure_persists_a_durable_result(
         "sync_result": {"retryable": True, "retry_plan": {"db_applied": True}}
     }
 
+
+@pytest.mark.asyncio
+async def test_retry_history_survives_success_and_is_published_without_failure_text(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = await _enqueue(db_session)
+    job.max_attempts = 3
+    broadcast = AsyncMock()
+    monkeypatch.setattr(service.pubsub_manager, "broadcast", broadcast)
+    expected = []
+    for attempt, code in enumerate(("provider_unavailable", "private input is not a code"), start=1):
+        token = uuid4()
+        job.status = "running"
+        job.attempt = attempt
+        job.lease_token = token
+        await db_session.commit()
+        failure = PlatformJobFailure(code, "private failure text", retryable=True, result={"private": "checkpoint"})
+        assert await service.retry_platform_job_failure(job.id, token, failure, enabled=True)
+        assert not await service.retry_platform_job_failure(job.id, token, failure, enabled=True)
+        expected.append({
+            "attempt": attempt,
+            "error_code": "provider_unavailable" if attempt == 1 else "job_failed",
+            "error_class": "handler_failure",
+        })
+        assert broadcast.await_args.args[1]["job"]["prior_attempt_failures"] == expected
+        await db_session.refresh(job)
+
+    final_token = uuid4()
+    job.status = "running"
+    job.attempt = 3
+    job.lease_token = final_token
+    await db_session.commit()
+    assert await service.finish_platform_job(job.id, final_token, status="succeeded", result={"ok": True})
+    await db_session.refresh(job)
+    public = service.platform_job_to_public(job).model_dump(mode="json")
+    assert public["prior_attempt_failures"] == expected
+    assert public["error"] is None and public["result"] == {"ok": True}
+    assert broadcast.await_args.args[1]["job"] == public
+
+
 @pytest.mark.asyncio
 async def test_requires_action_phase_is_bounded_to_two_hundred_characters(
     db_session: AsyncSession,

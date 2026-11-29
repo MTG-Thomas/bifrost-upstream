@@ -378,8 +378,12 @@ Enqueue endpoints remain responsible for authorizing the underlying action and
 setting the correct organization and resource metadata.
 
 `PlatformJobPublic` is the single status contract for HTTP and WebSocket
-delivery. Changes that break a CLI-consumed enqueue or status contract require
-a matching `CONTRACT_VERSION` bump in both the server and packaged CLI.
+delivery. Its `prior_attempt_failures` contains the attempt number, error code
+and class for failures that released the lease and queued a retry. It retains
+at most `max_attempts - 1` entries on the same job row, through later attempts
+and terminal completion. The history excludes error messages and handler
+results. Changes that break a CLI-consumed enqueue or status contract require
+updating the minimum CLI version under the contract fingerprint rules.
 
 ## UI, CLI, and MCP behavior
 
