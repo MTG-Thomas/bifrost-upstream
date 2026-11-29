@@ -497,7 +497,9 @@ EXPECTED_CONTRACT_FINGERPRINT = (
     # PlatformJob retry history and Container destroy observations are additive.
     # The CLI reads Capacity evidence as opaque JSON, including destroy-only
     # observations without a provider response. The CLI minimum is unchanged.
-    "1485276f01a217c990034ffcfbb57f6fde5c7311d1a3307a76126e8eeb8cbc72"
+    # Native start observations and per-canary diagnostics add optional evidence.
+    # The CLI continues to read Capacity and job evidence as opaque JSON.
+    "852df740c777deef69d7baa020027315001383949b9547ef11e33aa22886f236"
 )
 
 

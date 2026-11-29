@@ -16917,6 +16917,8 @@ export interface components {
             /** Signed Canary At */
             signed_canary_at?: string | null;
             container_qualification?: components["schemas"]["ContainerQualificationEvidence"] | null;
+            /** Container Qualification Attempts */
+            container_qualification_attempts?: components["schemas"]["ContainerQualificationAttempt"][];
             container_workflow?: components["schemas"]["ContainerPlacementEvidence"] | null;
             /** Container Qualification Evidence Error */
             container_qualification_evidence_error?: "ValidationError" | null;
@@ -17583,6 +17585,7 @@ export interface components {
             stopped_at: string | null;
             /** Exit Code */
             exit_code: number | null;
+            native_start?: components["schemas"]["ContainerStartObservation"];
             destroy?: components["schemas"]["ContainerDestroyObservation"];
             /**
              * Terminal Cause
@@ -17611,6 +17614,48 @@ export interface components {
             /** Provider Exit Code */
             provider_exit_code?: number;
             provider_observation?: components["schemas"]["ContainerActorObservation"];
+        };
+        /** ContainerQualificationAttempt */
+        ContainerQualificationAttempt: {
+            /** Provider Terminal State */
+            provider_terminal_state?: string;
+            /** Provider Exit Code */
+            provider_exit_code?: number;
+            provider_observation?: components["schemas"]["ContainerActorObservation"];
+            /** Stage */
+            stage?: string;
+            /** Generation */
+            generation?: number;
+            /** Fatal Stage */
+            fatal_stage?: string;
+            /** Fatal Generation */
+            fatal_generation?: number;
+            /** Exception Class */
+            exception_class?: string;
+            /** Reason */
+            reason?: string;
+            /** Child Returncode */
+            child_returncode?: number | null;
+            /** Errno Class */
+            errno_class?: string;
+            /** Capability Bit */
+            capability_bit?: number;
+            /** Cause Class */
+            cause_class?: string;
+            startup_facts?: components["schemas"]["ContainerStartupEvidence"];
+            /** Close Code */
+            close_code?: number;
+            /** Close Category */
+            close_category?: string;
+            /** Close Generation */
+            close_generation?: number;
+            /** Attempt */
+            attempt: number;
+            /**
+             * Retry Reason
+             * @enum {string}
+             */
+            retry_reason?: "transient-native-rejection" | "placement-never-visible";
         };
         /**
          * ContainerQualificationEvidence
@@ -17649,6 +17694,28 @@ export interface components {
             close_category?: string;
             /** Close Generation */
             close_generation?: number;
+        };
+        /** ContainerStartObservation */
+        ContainerStartObservation: {
+            /** Requested At */
+            requested_at: string;
+            /** Result At */
+            result_at: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "returned" | "rejected";
+            /** Error Name */
+            error_name: ("Error" | "TypeError" | "RangeError" | "TimeoutError" | "NetworkError" | "AbortError" | "InvalidStateError" | "NotSupportedError" | "SecurityError" | "QuotaExceededError" | "Unknown") | null;
+            /** Error Category */
+            error_category: ("transient" | "configuration" | "unknown") | null;
+            /** Image Ready At */
+            image_ready_at: string | null;
+            /** Ready To Request Ms */
+            ready_to_request_ms: number | null;
+            /** Stopped Without Running */
+            stopped_without_running?: boolean;
         };
         /** ContainerStartupEvidence */
         ContainerStartupEvidence: {
