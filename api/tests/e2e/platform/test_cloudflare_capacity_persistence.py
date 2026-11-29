@@ -5511,12 +5511,25 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
             assert await reserve_container_canary(db, **canary_args, **booking) is None
             job = await db.get(PlatformJob, job_id)
             assert job is not None
-            job.started_at = now - timedelta(seconds=899)
+            # 180 seconds would fit the second canary alone, but not
+            # the remaining first lifetime plus skew and the new work.
+            job.started_at = now - timedelta(seconds=720)
             await db.flush()
             assert await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,
             ) is None
-            job.started_at = reserved_at - timedelta(seconds=1)
+            job.started_at = reserved_at - timedelta(minutes=1)
+            await db.flush()
+            wait = await reserve_container_canary(
+                db, **canary_args, **booking, replacement_for=canary.worker_id,
+            )
+            assert isinstance(wait, timedelta) and timedelta(seconds=20) < wait < timedelta(seconds=40)
+            assert await db.scalar(select(func.count()).select_from(CloudflareWorkerReservation).where(
+                CloudflareWorkerReservation.canary_job_id == job_id,
+            )) == 1
+            # Give the first reservation a past hard deadline without
+            # sleeping through a real boot in this admission-only test.
+            canary.container_envelope = {**canary.container_envelope, "seconds": 85}
             await db.flush()
             replacement = await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,

@@ -537,6 +537,44 @@ test("a native start rejection is sanitized, survives a reset, and can close abs
     assert.equal(reserve(scope, pin()).status, "reserved");
 });
 
+for (const wake of ["alarm", "restore", "start"]) {
+    test(`a destroyed ticket destroys a late placement on ${wake}`, async (t) => {
+        const { db, registry, pin } = fixture(1);
+        t.after(() => db.close());
+        t.mock.timers.enable({ apis: ["Date"], now: 100 });
+        const slot = pin();
+        const image = `registry.cloudflare.com/${"a".repeat(32)}/bifrost-${slot.installation.replaceAll("-", "")}-r2@${slot.image}`;
+        const nativeStart = { outcome: "returned", requestedAt: 100, resultAt: 100, errorName: null };
+        let ticket = { uid: slot.uid, deadline: slot.deadline, destroyed: true, nativeStart };
+        let destroyed = 0;
+        const container = {
+            running: true, images: { "bifrost-linux": image },
+            start() { assert.fail("A destroyed ticket must never restart"); },
+            async destroy() { this.running = false; destroyed++; },
+        };
+        const controller = new ContainerInstanceLifecycle({
+            id: "b".repeat(64), container, blockConcurrencyWhile: async (action) => action(),
+            storage: { get: async () => ticket, put: async (_key, value) => { ticket = value; } },
+        }, registry(), { origin: "https://ingress.example.test", image, release: "c".repeat(64), intercept: {} });
+        if (wake === "alarm") t.mock.timers.setTime(slot.deadline);
+        if (wake === "start") {
+            assert.deepEqual(await controller.start(slot, "f".repeat(64)), { status: "closed" });
+        } else {
+            await controller[wake]();
+        }
+        assert.equal(container.running, false);
+        assert.equal(destroyed, 1);
+        assert.equal(ticket.destroyed, true);
+        const stop = await controller.stop(slot.uid, "canary-retired");
+        assert.deepEqual(stop, {
+            status: "pending",
+            destroy: { requestedAt: Date.now(), reason: "late-placement", acknowledged: true, workCompletedAt: null },
+            nativeStart: { ...nativeStart, stoppedWithoutRunning: true },
+        });
+        assert.equal(destroyed, 1);
+    });
+}
+
 test("an enrolled stopped actor keeps its seat until the exact post-deadline receipt retires", async (t) => {
     const { db, registry, pin } = fixture(1);
     t.after(() => db.close());

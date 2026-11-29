@@ -1,3 +1,4 @@
+from asyncio import CancelledError
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -86,13 +87,14 @@ async def test_enable_reports_unavailable_tunnel_inventory_as_unverified(monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("requires_action", [False, True])
-async def test_enable_diagnostic_read_failure_preserves_the_verdict(monkeypatch, requires_action) -> None:
+@pytest.mark.parametrize("error", [ConnectionError, RuntimeError, CancelledError])
+async def test_enable_diagnostic_read_failure_preserves_the_verdict(monkeypatch, requires_action, error) -> None:
     original = PlatformJobRequiresAction("Verify Cloudflare Containers Readiness", {"code": "CF_CONTAINERS_UNVERIFIED"})
     result = {"outcome": "enabled"}
 
     @asynccontextmanager
     async def unavailable():
-        raise ConnectionError("secret in a database exception")
+        raise error("secret in an evidence exception")
         yield
 
     monkeypatch.setattr(PlatformJobContext, "report", AsyncMock())
@@ -103,7 +105,11 @@ async def test_enable_diagnostic_read_failure_preserves_the_verdict(monkeypatch,
     ))
     run = PlatformJobContext(uuid4(), uuid4(), None, "system", "", "Bifrost")
     payload = cloudflare_enable.CloudflareEnablePayload(installation_id=uuid4(), revision=5)
-    marker = {"container_qualification_evidence_error": "ConnectionError"}
+    marker = {"container_qualification_evidence_error": error.__name__}
+    if error is CancelledError:
+        with pytest.raises(CancelledError):
+            await cloudflare_enable._enable(run, payload)
+        return
     if requires_action:
         with pytest.raises(PlatformJobRequiresAction) as failure:
             await cloudflare_enable._enable(run, payload)

@@ -304,6 +304,8 @@ async def _record_actor_readback(
                     return
                 if previous_start.get("stopped_without_running") is False:
                     native["stopped_without_running"] = False
+                if native == previous_start:
+                    return
             observation["native_start"] = native
         elif "destroy" not in observation or not observation["destroy"]["acknowledged"]:
             requested = datetime.fromtimestamp(readback.requestedAt / 1000, UTC)
@@ -388,6 +390,25 @@ async def observe_qualifying_container(
             management, binding.application, instance_id=instance_id,
             image=binding.prepared_image, observer=observe,
         )
+
+
+async def record_retired_canary_late_destroy(http: httpx.AsyncClient, worker_id: UUID) -> None:
+    """Read the exact retired actor's late-destroy receipt as diagnostic evidence."""
+    try:
+        async with asyncio.timeout(2):
+            async with get_db_context() as db:
+                binding = await load_container_control(db, worker_id)
+                pin = await db.get(CloudflareWorkerReservation, worker_id)
+                expected = (pin.container_envelope or {}).get("provider_instance_id") if pin else None
+            if expected is None:
+                return
+            response = await binding.request(http, "stop", reason="canary-retired")
+            if response.instance == expected and response.status == "pending" and response.destroy is not None:
+                destroy = DestroyReceipt.model_validate(response.destroy)
+                if destroy.reason == "late-placement":
+                    await _persist_actor_evidence(worker_id, expected, destroy)
+    except Exception as exc:
+        logger.warning("Could not read retired Container destroy receipt (%s)", type(exc).__name__)
 
 
 async def reconcile_container_stop(

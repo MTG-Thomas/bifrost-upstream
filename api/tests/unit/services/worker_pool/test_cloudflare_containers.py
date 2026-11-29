@@ -21,7 +21,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import SecretStr, ValidationError
 from src.jobs.platform import cloudflare_enable
-from src.jobs.platform.base import PlatformJobCancelled, PlatformJobContext, PlatformJobRequiresAction
+from src.jobs.platform.base import PlatformJobCancelled, PlatformJobContext, PlatformJobFailure, PlatformJobRequiresAction
 from src.models.orm.cloudflare_capacity import CloudflareWorkerReservation
 from src.models.orm.execution_workers import ExecutionWorker
 from src.services.worker_pool import cloudflare_containers_admission, cloudflare_containers_control, cloudflare_containers_rest
@@ -818,6 +818,80 @@ async def test_refresh_changes_admission_only_on_conflicting_evidence(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["retirement", "invalid-reply", "two-timeouts"])
+async def test_enable_replacement_waits_for_retirement_and_never_books_a_third(monkeypatch, failure):
+    release, _, _ = make_release()
+    row = SimpleNamespace(
+        id=uuid4(), desired_revision=1, admitted_revision=None, containers_release_digest=None,
+        deployment_evidence={}, worker_ingress_origin="https://worker.example.test",
+    )
+    db = AsyncMock()
+    db.scalars.return_value = []
+    db.execute.return_value = Mock(one_or_none=Mock(return_value=SimpleNamespace(result={}, remote_session_generation=1)))
+
+    @asynccontextmanager
+    async def transaction():
+        yield db
+
+    first, second = (CloudflareWorkerReservation(worker_id=uuid4()) for _ in range(2))
+    monkeypatch.setattr(cloudflare_enable, "get_db_context", transaction)
+    monkeypatch.setattr(cloudflare_enable, "_locked_current", AsyncMock(return_value=row))
+    monkeypatch.setattr(PlatformJobContext, "report", AsyncMock())
+    events = []
+    remaining = timedelta(seconds=42)
+
+    async def reserve(_, *, replacement_for=None, **kwargs):
+        if replacement_for is None:
+            events.append("first")
+            return first
+        assert replacement_for == first.worker_id and events[:2] == ["first", "retired-first"]
+        events.append("replacement")
+        return remaining if events.count("replacement") == 1 else second
+
+    async def retire(_http, _adapter, _management, worker_id):
+        if failure == "retirement":
+            raise PlatformJobFailure("CF_CONTAINERS_CLEANUP_PENDING", "fixture", retryable=True)
+        events.append("retired-first" if worker_id == first.worker_id else "retired-second")
+        return True
+
+    monkeypatch.setattr(cloudflare_enable, "reserve_container_canary", reserve)
+    monkeypatch.setattr(cloudflare_enable, "reconcile_container_stop", retire)
+    pause = AsyncMock()
+    late_evidence = AsyncMock()
+    monkeypatch.setattr(cloudflare_enable, "sleep", pause)
+    monkeypatch.setattr(cloudflare_enable, "record_retired_canary_late_destroy", late_evidence)
+    verify = AsyncMock()
+    if failure == "invalid-reply":
+        verify.return_value = None
+        monkeypatch.setattr(cloudflare_enable, "canary_session_failure", Mock(
+            return_value=cloudflare_enable.CanaryFailure("ack", "invalid_reply"),
+        ))
+    else:
+        verify.side_effect = TimeoutError
+    monkeypatch.setattr(cloudflare_enable, "verify_container_egress", verify)
+    context = PlatformJobContext(uuid4(), uuid4(), None, "system", "", "Bifrost")
+    payload = cloudflare_enable.CloudflareEnablePayload(installation_id=row.id, revision=1)
+    if failure == "retirement":
+        with pytest.raises(PlatformJobFailure, match="fixture"):
+            await cloudflare_enable._qualify_container_revision(context, payload, None, None, TOKEN, release)
+        assert events == ["first"]
+    else:
+        with pytest.raises(PlatformJobRequiresAction) as exc:
+            await cloudflare_enable._qualify_container_revision(context, payload, None, None, TOKEN, release)
+        assert exc.value.result["code"] == "CF_CONTAINERS_UNVERIFIED"
+        if failure == "two-timeouts":
+            assert events == ["first", "retired-first", "replacement", "replacement", "retired-second"]
+            pause.assert_awaited_once_with(42)
+            late_evidence.assert_awaited_once_with(None, first.worker_id)
+        else:
+            assert events == ["first", "retired-first"]
+    assert verify.await_count == (2 if failure == "two-timeouts" else 1)
+    if failure != "two-timeouts":
+        pause.assert_not_awaited()
+        late_evidence.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("blocker", [None, "no-demand", "primary-fit", "last-instance", "last-workflow-seat", "last-shared-seat", "duplicate-tenant"])
 async def test_refresh_canary_leaves_user_headroom(monkeypatch, blocker):
     release, _, _ = make_release()
@@ -1364,7 +1438,7 @@ async def test_native_start_matches_exact_image_timestamp_and_replays_stop_obser
                             "start_deadline": (now + timedelta(seconds=13)).isoformat()},
     )
     db = SimpleNamespace(get=AsyncMock(return_value=pin), scalar=AsyncMock(
-        side_effect=[now, created.isoformat(), now, now, now + timedelta(seconds=9)],
+        side_effect=[now, created.isoformat(), now, now, now, now + timedelta(seconds=9)],
     ))
 
     @asynccontextmanager
@@ -1377,6 +1451,9 @@ async def test_native_start_matches_exact_image_timestamp_and_replays_stop_obser
     receipt = {"outcome": "rejected", "requestedAt": start_ms, "resultAt": start_ms + 1, "errorName": "TimeoutError"}
     await control.record_native_start(worker, actor, receipt)
     await control.record_native_start(worker, actor, {**receipt, "stoppedWithoutRunning": True})
+    journal = pin.container_envelope
+    await control.record_native_start(worker, actor, {**receipt, "stoppedWithoutRunning": True})
+    assert pin.container_envelope is journal
     await control._record_actor_readback(worker, actor, ActorReadback("missing"))
     await control._record_actor_readback(worker, actor, ActorReadback("missing"))
     assert pin.container_envelope["provider_observation"]["native_start"] == {

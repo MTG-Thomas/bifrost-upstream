@@ -2047,6 +2047,7 @@ def exercise_native_start(fixture, trial, mode):
         assert trial.canaries(job=job) == trial.canaries(job=job, settled=True) == 2
         rows = trial.sql(f"""SELECT json_agg(json_build_object(
                 'reserved', r.container_reserved_at, 'retired', w.capacity_resource_deleted_at,
+                'settled', r.container_stopped_at, 'lifetime_seconds', r.container_envelope->'seconds',
                 'closed', r.container_envelope ? 'registry_closed_at',
                 'hello', w.remote_hello_sequence, 'absent', r.container_envelope->'settled_absent'
             ) ORDER BY r.container_reserved_at) FROM cloudflare_worker_reservations r
@@ -2054,7 +2055,25 @@ def exercise_native_start(fixture, trial, mode):
             WHERE r.canary_job_id='{job}' AND r.scope='containers'""")
         assert len(rows) == 2 and all(row["closed"] and row["retired"] for row in rows), rows
         assert rows[0]["absent"] is True and rows[0]["hello"] == 0
-        assert datetime.fromisoformat(rows[0]["retired"]) <= datetime.fromisoformat(rows[1]["reserved"])
+        first_deadline = datetime.fromisoformat(rows[0]["reserved"]) + timedelta(seconds=rows[0]["lifetime_seconds"])
+        second_reserved = datetime.fromisoformat(rows[1]["reserved"])
+        assert datetime.fromisoformat(rows[0]["retired"]) <= second_reserved
+        assert first_deadline + timedelta(seconds=3) <= second_reserved
+        if mode == "late-first":
+            wire = fixture.provider("/local/evidence")
+            started, = [row for row in wire if row["kind"] == "late-placement-started"]
+            destroyed, = [row for row in wire if row["kind"] == "late-placement-destroyed"]
+            late_start = datetime.fromtimestamp(started["started_ms"] / 1000, UTC)
+            assert datetime.fromisoformat(rows[0]["settled"]) <= late_start < first_deadline
+            assert first["destroy"]["reason"] == "late-placement" and first["destroy"]["acknowledged"]
+            requested = datetime.fromisoformat(first["destroy"]["requested_at"])
+            assert 0 <= destroyed["requested_ms"] - started["deadline_ms"] <= 3000
+            assert requested == datetime.fromtimestamp(destroyed["requested_ms"] / 1000, UTC) <= second_reserved
+            assert datetime.fromtimestamp(destroyed["stopped_ms"] / 1000, UTC) <= datetime.fromisoformat(
+                last["native_start"]["requested_at"],
+            )
+            evidence("late-placement-before-replacement", {"started": started, "destroyed": destroyed,
+                                                            "replacement_reserved": second_reserved.isoformat()})
         evidence("native-start-qualification", {"mode": mode, "status": state["status"], "canaries": attempts})
     finally:
         trial.teardown(baseline, plan, None, sys.exception())
@@ -2189,7 +2208,7 @@ def main():
                         help="Locally rehearse the hosted capability masks, 1 CPU, and 4 GiB of memory")
     parser.add_argument("--exercise-destroy-137", action="store_true",
                         help="Locally model exact-actor destroy with Cloudflare's failed/137 readback")
-    exercises.add_argument("--exercise-native-start", choices=("rejected", "missing-once", "missing-twice", "run-then-fail"),
+    exercises.add_argument("--exercise-native-start", choices=("rejected", "missing-once", "missing-twice", "run-then-fail", "late-first"),
                         help="Locally rehearse classified launch outcomes and the single Enable replacement")
     args = parser.parse_args()
     if args.exercise_native_start and (not args.containers_hosted_shape or args.hosted_containers_config):

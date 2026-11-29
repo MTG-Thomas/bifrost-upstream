@@ -160,7 +160,7 @@ ContainerActorState = Literal[
     "provisioning", "running", "stopping", "unhealthy", "unknown", "failed", "stopped", "inactive",
 ]
 ContainerActorReadResult = Literal["present", "missing", "unavailable", "mismatch"]
-ContainerDestroyReason = Literal["canary-retired", "workflow-complete", "disable", "deadline", "drain"]
+ContainerDestroyReason = Literal["canary-retired", "workflow-complete", "disable", "deadline", "drain", "late-placement"]
 
 
 class ContainerDestroyObservation(TypedDict):

@@ -5,6 +5,14 @@ import {faultDirectory, mountFaultHook} from './local-guest-fault.mjs';
 const image = 'ghcr.io/example/linux@sha256:' + 'a'.repeat(64);
 const source = '/rehearsal/combined-guest-site';
 
+test('only the marked late Docker placement stays alive without a guest', () => {
+  const launch = {Image: image, Env: ['BIFROST_WORKER_RESOURCE_UID=fixture', 'REHEARSAL_HOLD_LATE_PLACEMENT=1']};
+  assert.equal(mountFaultHook(launch, {mode: 'off', image, source}), true);
+  assert.equal(launch.Image, image);
+  assert.deepEqual(launch.Entrypoint, ['/bin/sleep']);
+  assert.deepEqual(launch.Cmd, ['180']);
+});
+
 test('normal or hosted launch receives neither a fault mount nor a hook environment', () => {
   const launch = {Image: image, Env: ['BIFROST_WORKER_RESOURCE_UID=fixture'], HostConfig: {Mounts: []}};
   const original = structuredClone(launch);

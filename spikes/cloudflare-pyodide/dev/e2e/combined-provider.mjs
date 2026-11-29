@@ -141,7 +141,8 @@ function workerConfig({name, meta, modules}) {
 }
 
 function containerRuntime(item) {
-  const socketPath = item.guestFatalMode === 'off' ? 'unix:///run/docker.sock' : 'unix://' + faultDocker.address();
+  const socketPath = item.guestFatalMode !== 'off' || startFault === 'late-first'
+    ? 'unix://' + faultDocker.address() : 'unix:///run/docker.sock';
   assert.ok(config.containers);
   for (const [name, id] of [['image', 'imageId'], ['proxy', 'proxyId']]) {
     assert.equal(execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', config.containers[name]],
@@ -167,15 +168,19 @@ function containerRuntime(item) {
             container: {
                 get running() { return native.running; },
                 images: {"bifrost-linux": this.env.CONTAINERS_PREPARED_IMAGE},
-                start: ({image, ...options}) => {
+                start: async ({image, ...options}) => {
                     if (image !== this.env.CONTAINERS_PREPARED_IMAGE || options.enableInternet !== false) {
                         throw new Error("Unpinned local Docker start");
                     }
                     if (localStartFault === "missing") return;
+                    if (localStartFault === "late-first") {
+                        await this.ctx.storage.put("rehearsal-late-start", options);
+                        return;
+                    }
                     if (localStartFault === "rejected") {
                         throw new DOMException("rehearsal-secret-in-native-exception", "TimeoutError");
                     }
-                    native.start({...options, image: native.images["bifrost-linux"],
+                    await native.start({...options, image: native.images["bifrost-linux"],
                         env: {...options.env, ...${JSON.stringify(item.destroyExit137
                           ? {REHEARSAL_HOLD_GUEST_AFTER_WORK: '1'} : {})}, ...${JSON.stringify(item.guestFatalMode === 'off' ? {}
                           : guestInitFaults.includes(item.guestFatalMode) || hostedCapabilityModes.includes(item.guestFatalMode)
@@ -195,7 +200,25 @@ function containerRuntime(item) {
     .replace('async start(pin, controlKey, nonce = null) {', 'async start(pin, controlKey, nonce = null, localStartFault = null) {')
     .replace('const lifecycle = this.lifecycle(pin.uid);', 'const lifecycle = this.lifecycle(pin.uid, localStartFault);')
     .replace('const started = await actor().start(pin, controlKey, nonce);',
-      'const started = await actor().start(pin, controlKey, nonce, request.headers.get("x-rehearsal-local-start"));');
+      'const started = await actor().start(pin, controlKey, nonce, request.headers.get("x-rehearsal-local-start"));')
+    .replace('export class ContainerLauncher extends DurableObject {', `export class ContainerLauncher extends DurableObject {
+        async materializeLate() {
+            const options = await this.ctx.storage.get("rehearsal-late-start");
+            if (!options) return false;
+            const ticket = await this.ctx.storage.get("start-ticket");
+            if (!ticket?.destroyed || Date.now() >= ticket.deadline) throw new Error("Late fixture outside its window");
+            await this.ctx.storage.delete("rehearsal-late-start");
+            await this.ctx.container.start({...options, image: this.ctx.container.images["bifrost-linux"],
+                env: {...options.env, REHEARSAL_HOLD_LATE_PLACEMENT: "1"}});
+            return true;
+        }`)
+    .replace('case "/v1/retire": return Response.json(await registry().retire(uid, instance, data.closed_at));', `
+                case "/v1/retire": {
+                    const retired = await registry().retire(uid, instance, data.closed_at);
+                    const late = retired.status === "retired" && request.headers.get("x-rehearsal-local-start") === "late-first"
+                        && await actor().materializeLate();
+                    return Response.json(retired, {headers: {"x-rehearsal-late-placement": late ? "started" : "off"}});
+                }`);
   assert.notEqual(withStartFault, local);
   worker.manifest.modules = {[item.meta.main_module]: module(withStartFault)};
   return new Miniflare({cf: false, workers: [
@@ -482,11 +505,38 @@ async function provider(req, res) {
       qualificationStarts.add(pin.uid);
       const first = qualificationStarts.values().next().value;
       if (pin.uid === first || startFault === 'missing-twice') {
-        headers['x-rehearsal-local-start'] = startFault === 'rejected' ? 'rejected' : 'missing';
+        headers['x-rehearsal-local-start'] = startFault === 'rejected' || startFault === 'late-first'
+          ? startFault : 'missing';
       }
+    }
+    if (startFault === 'late-first' && container && capacity[2] === '/v1/retire'
+        && JSON.parse(body).pin.uid === qualificationStarts.values().next().value) {
+      headers['x-rehearsal-local-start'] = startFault;
     }
     const response = await worker.fetch('https://capacity.test' + capacity[2] + url.search, {method, body, headers});
     const output = Buffer.from(await response.arrayBuffer());
+    if (response.headers.get('x-rehearsal-late-placement') === 'started') {
+      const {pin} = JSON.parse(body);
+      const findLate = () => nativePlacements().find(({Config, State}) => State.Running
+        && Config.Env.includes('REHEARSAL_HOLD_LATE_PLACEMENT=1')
+        && Config.Env.includes('BIFROST_WORKER_RESOURCE_UID=' + pin.uid));
+      const until = Date.now() + 5000;
+      let guest = findLate();
+      while (!guest && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        guest = findLate();
+      }
+      assert.ok(guest, 'Late Docker placement did not become running');
+      event('late-placement-started', {started_ms: Date.parse(guest.State.StartedAt), deadline_ms: pin.deadline});
+    }
+    if (startFault === 'late-first' && container && response.ok && capacity[2] === '/v1/stop') {
+      const {destroy} = JSON.parse(output);
+      if (destroy?.reason === 'late-placement' && destroy.acknowledged) {
+        assert.ok(nativePlacements().every(({Config, State}) => !State.Running
+          || !Config.Env.includes('REHEARSAL_HOLD_LATE_PLACEMENT=1')));
+        event('late-placement-destroyed', {requested_ms: destroy.requestedAt, stopped_ms: Date.now()});
+      }
+    }
     if (container && response.ok && ['/v1/start', '/v1/egress-probe'].includes(capacity[2])) {
       const {instance} = JSON.parse(output);
       const {pin} = JSON.parse(body);
@@ -578,7 +628,11 @@ async function provider(req, res) {
     if (path === '/local/native-start-fault' && method === 'POST') {
       assert.equal(placements.size, 0);
       const {mode} = await json();
-      assert.ok(['rejected', 'missing-once', 'missing-twice'].includes(mode));
+      assert.ok(['rejected', 'missing-once', 'missing-twice', 'late-first'].includes(mode));
+      if (mode === 'late-first' && faultDocker === null) {
+        faultDocker = await listenFaultDocker(join(dirname(config.ready), 'fault-docker.sock'),
+          () => ({mode: guestFatalMode, image: config.containers.image, source: faultSource}));
+      }
       startFault = mode;
       return ok(null);
     }

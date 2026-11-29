@@ -50,6 +50,7 @@ from src.services.worker_pool.cloudflare_containers_policy import (
     CANARY_DEADLINE_SECONDS,
     CONTAINER_ACTOR_MISSING_WINDOW,
     CONTAINER_CANARY_RETIRE_SECONDS,
+    CONTAINER_CLOCK_SKEW,
     CONTAINERS_CLEANUP_PENDING,
     CONTAINERS_QUALIFICATION_DEFERRED,
     CONTAINERS_SCOPE,
@@ -464,8 +465,8 @@ def container_canary_replacement_reason(
 async def reserve_container_canary(
     db: AsyncSession, *, installation_id: UUID, controller_id: UUID, release: VerifiedContainerRelease,
     job_id: UUID, lease_token: UUID, refresh_primary: PrimaryPool | None = None, replacement_for: UUID | None = None,
-) -> CloudflareWorkerReservation | ContainerAdmissionRefused | None:
-    """Book one bounded synthetic launch under the current qualification job."""
+) -> CloudflareWorkerReservation | ContainerAdmissionRefused | timedelta | None:
+    """Book a synthetic launch, or return the remaining replacement fence time."""
     job_revision = await db.scalar(select(PlatformJob.payload["revision"].as_integer()).where(
         PlatformJob.id == job_id, PlatformJob.lease_token == lease_token,
         PlatformJob.resource_type == "cloudflare_installation", PlatformJob.resource_id == str(installation_id),
@@ -497,12 +498,10 @@ async def reserve_container_canary(
         if replacement_for is not None:
             if (
                 attempts != 1 or refresh_primary is not None or job.job_type != "capacity.cloudflare_enable"
-                or job.started_at is None or capacity.now + timedelta(
-                    seconds=2 * CANARY_DEADLINE_SECONDS + CONTAINER_CANARY_RETIRE_SECONDS,
-                ) >= job.started_at + timedelta(seconds=job.timeout_seconds)
+                or job.started_at is None
             ):
                 return None
-            first = (await db.execute(select(CloudflareWorkerReservation, ExecutionWorker).join(
+            first = (await db.execute(select(CloudflareWorkerReservation, ExecutionWorker, container_deadline_sql()).join(
                 ExecutionWorker, ExecutionWorker.id == CloudflareWorkerReservation.worker_id,
             ).where(
                 CloudflareWorkerReservation.worker_id == replacement_for,
@@ -513,8 +512,19 @@ async def reserve_container_canary(
                 CloudflareWorkerReservation.canary_job_id == job_id,
                 CloudflareWorkerReservation.canary_lease_token == lease_token,
             ))).one_or_none()
-            if first is None or (retry_reason := container_canary_replacement_reason(*first)) is None:
+            if first is None or first[2] is None:
                 return None
+            first_pin, first_worker, hard_deadline = first
+            if (retry_reason := container_canary_replacement_reason(first_pin, first_worker)) is None:
+                return None
+            # A retired absent fence still cannot prevent a late provider
+            # boot. Keep the replacement outside the first guest's lifetime.
+            not_before = hard_deadline + CONTAINER_CLOCK_SKEW
+            required = timedelta(seconds=2 * CANARY_DEADLINE_SECONDS + CONTAINER_CANARY_RETIRE_SECONDS)
+            if max(capacity.now, not_before) + required >= job.started_at + timedelta(seconds=job.timeout_seconds):
+                return None
+            if capacity.now < not_before:
+                return not_before - capacity.now
         elif job.job_type == "capacity.cloudflare_enable":
             # A successful pending proof can become stale or bind a different
             # release before a retry completes retirement. Preserve that

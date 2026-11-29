@@ -1003,12 +1003,12 @@ export function CloudflareCapacity() {
 										</>
 									)}
 									{firstCanary && replacement?.retry_reason && (
-									<>
-										<div><dt className="text-muted-foreground">Canary Retry Reason</dt><dd>{replacement.retry_reason === "transient-native-rejection" ? "Transient Native Start Rejection" : "Placement Never Visible"}</dd></div>
-										<ContainerPlacementDetails evidence={firstCanary} label="First Canary" />
-									</>
-								)}
-								<ContainerPlacementDetails evidence={data.deployment.container_workflow} label="Container Workflow" />
+										<>
+											<div><dt className="text-muted-foreground">Canary Retry Reason</dt><dd>{replacement.retry_reason === "transient-native-rejection" ? "Transient Native Start Rejection" : "Placement Never Visible"}</dd></div>
+											<ContainerPlacementDetails evidence={firstCanary} label="First Canary" />
+										</>
+									)}
+									<ContainerPlacementDetails evidence={data.deployment.container_workflow} label="Container Workflow" />
 									{data.deployment.revision != null && <div><dt className="text-muted-foreground">Ingress and Canary Evidence Revision</dt><dd>{data.deployment.revision}</dd></div>}
 									{installation.reachability_mode === "managed_tunnel" && (
 										<>

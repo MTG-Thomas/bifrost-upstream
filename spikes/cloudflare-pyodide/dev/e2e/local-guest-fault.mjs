@@ -13,7 +13,15 @@ export const guestInitFaults = [
 ];
 
 export function mountFaultHook(launch, {mode, image, source}) {
-  if (mode === 'off' || launch.Image !== image) return false;
+  if (launch.Image !== image) return false;
+  if (launch.Env.includes('REHEARSAL_HOLD_LATE_PLACEMENT=1')) {
+    // Keep the exact late placement alive without opening a guest session.
+    assert.ok(launch.Env.some(value => value.startsWith('BIFROST_WORKER_RESOURCE_UID=')));
+    launch.Entrypoint = ['/bin/sleep'];
+    launch.Cmd = ['180'];
+    return true;
+  }
+  if (mode === 'off') return false;
   const fault = (guestInitFaults.includes(mode) || hostedCapabilityModes.includes(mode))
     ? 'REHEARSAL_GUEST_INIT_FAULT=' + mode
     : 'REHEARSAL_FAIL_GUEST_AFTER_HELLO=' + (mode === 'reconnect' ? '2' : '1');

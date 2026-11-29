@@ -2,7 +2,7 @@
 
 import secrets
 from asyncio import sleep, timeout
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, ROUND_CEILING
 from time import monotonic
 from typing import Any, Literal, Protocol
@@ -71,6 +71,7 @@ from src.services.worker_pool.cloudflare_containers_control import (
     observe_qualifying_container,
     reconcile_container_stop,
     record_native_start,
+    record_retired_canary_late_destroy,
 )
 from src.services.worker_pool.cloudflare_containers_egress import (
     EGRESS_PROOF_MAX_AGE,
@@ -789,14 +790,22 @@ async def _qualify_container_revision(
         # qualify_one has settled and retired the first actor. Admission
         # checks that receipt and the exact evidence under the same job lock
         # as the two-canary ceiling and the replacement's spend reservation.
-        async with get_db_context() as db:
-            replacement = await reserve_container_canary(
-                db, installation_id=payload.installation_id, controller_id=context.job_id,
-                job_id=context.job_id, lease_token=context.lease_token, release=release,
-                replacement_for=reserved.worker_id,
-            )
+        async def reserve_replacement():
+            async with get_db_context() as db:
+                return await reserve_container_canary(
+                    db, installation_id=payload.installation_id, controller_id=context.job_id,
+                    job_id=context.job_id, lease_token=context.lease_token, release=release,
+                    replacement_for=reserved.worker_id,
+                )
+
+        replacement = await reserve_replacement()
+        if isinstance(replacement, timedelta):
+            await context.report("Waiting for Previous Cloudflare Container Deadline")
+            await sleep(replacement.total_seconds())
+            replacement = await reserve_replacement()
         if isinstance(replacement, CloudflareWorkerReservation):
             await context.report("Qualifying Replacement Cloudflare Container")
+            await record_retired_canary_late_destroy(http, reserved.worker_id)
             verified, failure, mismatch, retirement_failure = await qualify_one(replacement)
     if verified is None:
         if refresh and not mismatch:
@@ -1269,7 +1278,7 @@ async def _enable(
                     db, payload.installation_id, job_id=context.job_id, lease_token=context.lease_token,
                 )
                 attempts = await container_qualification_attempts(db, payload.installation_id, job_id=context.job_id)
-        except (SQLAlchemyError, OSError, ValidationError) as exc:
+        except Exception as exc:
             # The durable verdict has already been decided. Keep evidence
             # failure separate from that verdict and omit exception details.
             return {"container_qualification_evidence_error": type(exc).__name__}
