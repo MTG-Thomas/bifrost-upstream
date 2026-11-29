@@ -42,6 +42,7 @@ def _running_job(*, payload_version: int, payload: dict[str, object]) -> SimpleN
         impersonated_by_user_id=None,
         impersonation_session_id=None,
         result=None,
+        prior_attempt_failures=None,
     )
 
 
@@ -149,10 +150,14 @@ async def test_runner_schedules_handler_failure_retries_and_fails_at_the_limit(
         assert not requeued and job.status == "failed"
         assert job.completed_at == now and not job.error_retryable
         assert job.available_at == now - timedelta(minutes=1)
+        assert job.prior_attempt_failures is None
     else:
         assert requeued and job.status == "queued"
         assert job.completed_at is None and job.error_retryable
         assert job.available_at == now + timedelta(seconds=delay_seconds)
+        assert job.prior_attempt_failures == [{
+            "attempt": attempt, "error_code": failure_code, "error_class": "PlatformJobFailure",
+        }]
     publish.assert_awaited_once_with(job)
 
 

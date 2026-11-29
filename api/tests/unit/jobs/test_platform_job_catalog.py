@@ -149,6 +149,7 @@ def test_public_job_projection_uses_metadata_without_importing_handlers() -> Non
                         error_code=None,
                         error_message=None,
                         error_retryable=None,
+                        prior_attempt_failures=None,
                         notification_id=None,
                         memory_required_bytes=0,
                         memory_start_bytes=None,
@@ -161,6 +162,7 @@ def test_public_job_projection_uses_metadata_without_importing_handlers() -> Non
                     )
                     public = platform_job_to_public(job)
                     assert public.can_cancel is item.policy.allow_running_cancellation
+                    assert public.prior_attempt_failures == []
 
                 assert not {item.module for item in metadata}.intersection(sys.modules)
                 """
