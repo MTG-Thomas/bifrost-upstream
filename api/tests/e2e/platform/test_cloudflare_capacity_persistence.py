@@ -5523,7 +5523,9 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
             wait = await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,
             )
-            expected_wait = reserved_at + timedelta(seconds=canary.container_envelope["seconds"] + 3) - now
+            envelope = canary.container_envelope
+            assert envelope is not None
+            expected_wait = reserved_at + timedelta(seconds=envelope["seconds"] + 3) - now
             assert isinstance(wait, timedelta) and wait > timedelta(0)
             assert abs(wait - expected_wait) < timedelta(seconds=5)
             assert await db.scalar(select(func.count()).select_from(CloudflareWorkerReservation).where(
@@ -5531,7 +5533,7 @@ async def test_container_reservation_rejects_unreviewed_source_and_scope(
             )) == 1
             # Give the first reservation a past hard deadline without
             # sleeping through a real boot in this admission-only test.
-            canary.container_envelope = {**canary.container_envelope, "seconds": 85}
+            canary.container_envelope = {**envelope, "seconds": 85}
             await db.flush()
             replacement = await reserve_container_canary(
                 db, **canary_args, **booking, replacement_for=canary.worker_id,
