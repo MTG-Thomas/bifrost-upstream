@@ -422,7 +422,8 @@ test("the instance lifecycle pins the intercept and launch options, then stops a
     assert.equal(stored.get("deadline"), slot.deadline);
     t.mock.timers.setTime(slot.deadline);
     await controller().alarm();
-    assert.deepEqual(await controller().stop(slot.uid), {
+    assert.deepEqual(await controller().stop(slot.uid), { status: "pending" });
+    assert.deepEqual(await controller().stop(slot.uid, "drain"), {
         status: "pending", destroy: { requestedAt: slot.deadline, reason: "deadline", acknowledged: true, workCompletedAt: null },
     });
     assert.deepEqual(events, ["intercept", "start", "idle", "idle", "idle", "destroy"]);
@@ -543,7 +544,9 @@ test("an enrolled stopped actor keeps its seat until the exact post-deadline rec
         origin: "https://ingress.example.test", intercept: {}, release: "c".repeat(64),
         image: `registry.cloudflare.com/${"a".repeat(32)}/bifrost-${slot.installation.replaceAll("-", "")}-r2@${slot.image}`,
     });
-    assert.equal((await lifecycle.stop(slot.uid)).status, "pending");
+    assert.deepEqual(await lifecycle.stop(slot.uid, "workflow-complete", 99), {
+        status: "pending", destroy: { requestedAt: 100, reason: "workflow-complete", acknowledged: true, workCompletedAt: 99 },
+    });
     assert.equal((await lifecycle.closeEnrolled(slot.uid, Date.now())).status, "pending");
     t.mock.timers.setTime(slot.deadline + 1);
     assert.equal((await lifecycle.closeEnrolled("e".repeat(32), Date.now())).status, "conflict");

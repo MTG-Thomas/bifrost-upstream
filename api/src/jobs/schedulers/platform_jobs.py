@@ -96,7 +96,7 @@ async def recover_expired_platform_jobs() -> tuple[int, int]:
                 job.phase = "Cancelled after runner stopped"
                 job.completed_at = now
             elif job.retry_on_runner_loss and job.attempt < job.max_attempts:
-                record_platform_job_retry(job, "runner_lost", "runner_loss")
+                record_platform_job_retry(job, "runner_lost", "RunnerLoss")
                 job.status = "queued"
                 job.phase = "Recovered after runner stopped"
                 job.available_at = now + RUNNER_RETRY_DELAY
@@ -548,7 +548,7 @@ async def _handle_runner_loss(
             job.phase = "Cancelled"
             job.completed_at = now
         elif job.retry_on_runner_loss and job.attempt < job.max_attempts:
-            record_platform_job_retry(job, error_code, "runner_loss")
+            record_platform_job_retry(job, error_code, "RunnerLoss")
             job.status = "queued"
             job.phase = "Retrying after runner stopped"
             job.available_at = now + RUNNER_RETRY_DELAY

@@ -381,8 +381,10 @@ setting the correct organization and resource metadata.
 delivery. Its `prior_attempt_failures` contains the attempt number, error code
 and class for failures that released the lease and queued a retry. It retains
 at most `max_attempts - 1` entries on the same job row, through later attempts
-and terminal completion. The history excludes error messages and handler
-results. Changes that break a CLI-consumed enqueue or status contract require
+and terminal completion. Handler failures keep the exception class of their
+explicit cause when available. Runner recovery uses `RunnerLoss`. The history
+excludes error messages and handler results. Changes that break a CLI-consumed
+enqueue or status contract require
 updating the minimum CLI version under the contract fingerprint rules.
 
 ## UI, CLI, and MCP behavior

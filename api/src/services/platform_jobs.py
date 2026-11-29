@@ -15,7 +15,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from src.core.database import get_db_context
 from src.core.pubsub import manager as pubsub_manager
-from src.jobs.platform.base import PlatformJobDefinition
+from src.jobs.platform.base import PlatformJobDefinition, PlatformJobFailure
 from src.jobs.platform.catalog import get_platform_job_metadata
 from src.models.contracts.notifications import (
     NotificationCategory,
@@ -24,8 +24,8 @@ from src.models.contracts.notifications import (
     NotificationUpdate,
 )
 from src.models.contracts.platform_jobs import (
+    PLATFORM_JOB_ERROR_CLASS_PATTERN,
     PLATFORM_JOB_ERROR_CODE_PATTERN,
-    PlatformJobAttemptErrorClass,
     PlatformJobAttemptFailure,
     PlatformJobError,
     PlatformJobProgress,
@@ -510,7 +510,7 @@ async def checkpoint_platform_job(
 
 
 def record_platform_job_retry(
-    job: PlatformJob, error_code: str, error_class: PlatformJobAttemptErrorClass,
+    job: PlatformJob, error_code: str, error_class: str,
 ) -> None:
     """Record the current failure while the caller holds its retry transition lock."""
     limit = job.max_attempts - 1
@@ -519,13 +519,13 @@ def record_platform_job_retry(
     entry = PlatformJobAttemptFailure(
         attempt=job.attempt,
         error_code=error_code if re.fullmatch(PLATFORM_JOB_ERROR_CODE_PATTERN, error_code) else "job_failed",
-        error_class=error_class,
+        error_class=error_class if re.fullmatch(PLATFORM_JOB_ERROR_CLASS_PATTERN, error_class) else "Exception",
     )
     job.prior_attempt_failures = [*(job.prior_attempt_failures or []), entry.model_dump()][-limit:]
 
 
 async def retry_platform_job_failure(
-    job_id: UUID, lease_token: UUID, failure: Any, *,
+    job_id: UUID, lease_token: UUID, failure: PlatformJobFailure, *,
     enabled: bool, retry_delay: tuple[timedelta, ...] = (),
 ) -> bool:
     """Requeue a retryable failure while retaining its handler checkpoint."""
@@ -551,7 +551,8 @@ async def retry_platform_job_failure(
             job.completed_at = _now()
             job.error_retryable = False
         else:
-            record_platform_job_retry(job, failure.code, "handler_failure")
+            cause = failure.__cause__ if failure.__cause__ is not None else failure
+            record_platform_job_retry(job, failure.code, type(cause).__name__)
             job.status = "queued"
             job.phase = "Retrying after recoverable failure"
             delay = retry_delay[min(job.attempt, len(retry_delay)) - 1] if retry_delay else timedelta(0)

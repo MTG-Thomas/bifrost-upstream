@@ -376,7 +376,7 @@ async def test_an_oom_killed_pod_teaches_its_job_a_larger_pod(
     assert retried is True
     await db_session.refresh(job)
     assert job.prior_attempt_failures == [
-        {"attempt": 1, "error_code": "memory_pressure", "error_class": "runner_loss"},
+        {"attempt": 1, "error_code": "memory_pressure", "error_class": "RunnerLoss"},
     ]
     profile = await db_session.get(PlatformJobMemoryProfile, profile_key)
     assert job.memory_required_bytes >= limit + MEMORY_PROFILE_SAFETY_MARGIN_BYTES

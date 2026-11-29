@@ -566,11 +566,9 @@ export class ContainerInstanceLifecycle {
         return this.ctx.blockConcurrencyWhile(async () => {
             const ticket = await this.ctx.storage.get("start-ticket");
             if (!ticket || ticket.uid !== uid) return { status: "conflict" };
-            if (!["canary-retired", "workflow-complete", "disable", "deadline", "drain"].includes(reason)) {
-                reason = "drain";
-            }
-            const destroy = await this.#destroy(ticket, reason, workCompletedAt);
-            return destroy ? { status: "pending", destroy } : { status: "pending" };
+            const wantsEvidence = ["canary-retired", "workflow-complete", "disable", "deadline", "drain"].includes(reason);
+            const destroy = await this.#destroy(ticket, wantsEvidence ? reason : "drain", workCompletedAt);
+            return wantsEvidence && destroy ? { status: "pending", destroy } : { status: "pending" };
         });
     }
 

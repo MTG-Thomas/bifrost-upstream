@@ -477,12 +477,14 @@ async def test_retry_history_survives_success_and_is_published_without_failure_t
         job.lease_token = token
         await db_session.commit()
         failure = PlatformJobFailure(code, "private failure text", retryable=True, result={"private": "checkpoint"})
+        if attempt == 1:
+            failure.__cause__ = TimeoutError("private provider text")
         assert await service.retry_platform_job_failure(job.id, token, failure, enabled=True)
         assert not await service.retry_platform_job_failure(job.id, token, failure, enabled=True)
         expected.append({
             "attempt": attempt,
             "error_code": "provider_unavailable" if attempt == 1 else "job_failed",
-            "error_class": "handler_failure",
+            "error_class": "TimeoutError" if attempt == 1 else "PlatformJobFailure",
         })
         assert broadcast.await_args.args[1]["job"]["prior_attempt_failures"] == expected
         await db_session.refresh(job)

@@ -57,6 +57,9 @@ async def test_api_reconciliation_recovers_expired_job_without_an_executor(
         assert expired.status == "queued"
         assert expired.attempt == 1
         assert expired.max_attempts == 2 and expired.retry_on_runner_loss
+        assert expired.prior_attempt_failures == [
+            {"attempt": 1, "error_code": "runner_lost", "error_class": "RunnerLoss"},
+        ]
         assert expired.lease_token is None and expired.lease_owner is None
         assert live.status == "running"
         assert live.lease_token == live_lease
