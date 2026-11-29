@@ -1245,7 +1245,7 @@ async def test_destroy_evidence_and_provider_readback_merge_for_the_same_actor(m
 @pytest.mark.parametrize(("seconds_after_destroy", "exit_code", "acknowledged", "expected"), [
     (1, 137, True, "bifrost-destroy"),
     (1, 137, False, "unknown"),
-    (-5, 137, True, "unknown"),
+    (-1, 137, True, "unknown"),
     (31, 137, True, "unknown"),
     (1, 0, True, "provider"),
 ])

@@ -170,7 +170,7 @@ def _terminal_cause(observation: ContainerActorObservation) -> Literal["bifrost-
             elapsed = datetime.fromisoformat(stopped_at) - datetime.fromisoformat(destroy["requested_at"])
         except (TypeError, ValueError, OverflowError):
             return "unknown"
-        if -CONTAINER_CLOCK_SKEW <= elapsed <= DESTROY_CORRELATION_WINDOW:
+        if timedelta(0) <= elapsed <= DESTROY_CORRELATION_WINDOW:
             return "bifrost-destroy"
     return "unknown"
 
