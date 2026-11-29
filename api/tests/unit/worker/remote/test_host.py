@@ -269,6 +269,34 @@ async def test_preparation_rechecks_generation_after_usage_reservation() -> None
     assert bridge.connected
 
 
+async def test_preparation_rechecks_generation_after_waiting_for_booking() -> None:
+    bridge = Bridge(Mock(), {
+        "hostname": "opaque", "runtime_profile": CLOUDFLARE_PYTHON_RUNTIME_PROFILE, "managed_cloudflare": True,
+    }, LEASE)
+    bridge.reconciliation_ready.set()
+    waiting = asyncio.Event()
+    check_session = bridge._check_preparation_session
+
+    def check(generation):
+        check_session(generation)
+        waiting.set()
+
+    with (
+        patch.object(bridge, "_check_preparation_session", check),
+        patch.object(bridge, "_reserve_cloudflare_usage", AsyncMock()) as reserve,
+    ):
+        async with asyncio.timeout(2):
+            async with bridge._preparation_booking_lock:
+                request = asyncio.create_task(bridge.request(
+                    "prepare_workflow", {"route_id": f"prepare:{LEASE.worker_id}", "org_id": None},
+                ))
+                await waiting.wait()
+                bridge.lease = replace(LEASE, session_generation=LEASE.session_generation + 1)
+            with pytest.raises(CredentialRouteChanged):
+                await request
+        reserve.assert_not_awaited()
+
+
 @pytest.mark.parametrize("refusal", ["generation", "inventory", "heartbeat", "meter"])
 async def test_preparation_refusal_precedes_reservation(refusal: str) -> None:
     lease = replace(LEASE, declared_slots=1)

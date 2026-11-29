@@ -245,6 +245,7 @@ class Bridge:
         self._sequence = 0
         self.results: set[asyncio.Task[Any]] = set()
         self.lock = asyncio.Lock()
+        self._preparation_booking_lock = asyncio.Lock()
 
     def _reset_freshness(self) -> None:
         if self.runtime_profile == CLOUDFLARE_PYTHON_RUNTIME_PROFILE:
@@ -417,15 +418,22 @@ class Bridge:
         bookings: list[PreparationBooking] = []
         send_started = False
         try:
-            async with asyncio.timeout(CLOUDFLARE_PREPARE_IO_SECONDS):
-                await self._reserve_cloudflare_usage(
-                    route_id, tenant, deadline,
-                    execution_id=payload.get("execution_id"), engine_slot=engine_slot,
-                    preparation_bookings=bookings,
-                    org_id=payload["org_id"],
-                    queue_warm_until=datetime.fromtimestamp(payload["warm_until"] / 1000, UTC)
-                    if prepare_by is not None else None,
-                )
+            # A launcher's preparations contend on the same account ledger
+            # row. Queue them within the slot deadline so each booking gets
+            # its own I/O budget and the control send lock stays available.
+            async with asyncio.timeout((deadline - datetime.now(UTC)).total_seconds()), self._preparation_booking_lock:
+                self._check_preparation_session(generation)
+                if self.socket is not socket or datetime.now(UTC) >= deadline:
+                    return False
+                async with asyncio.timeout(CLOUDFLARE_PREPARE_IO_SECONDS):
+                    await self._reserve_cloudflare_usage(
+                        route_id, tenant, deadline,
+                        execution_id=payload.get("execution_id"), engine_slot=engine_slot,
+                        preparation_bookings=bookings,
+                        org_id=payload["org_id"],
+                        queue_warm_until=datetime.fromtimestamp(payload["warm_until"] / 1000, UTC)
+                        if prepare_by is not None else None,
+                    )
             if prepare_by is None and self.lock.locked():
                 return False
             async with contextlib.AsyncExitStack() as send_scope:

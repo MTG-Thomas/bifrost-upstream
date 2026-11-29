@@ -7100,6 +7100,8 @@ async def test_queue_depth_prepares_four_workflows_and_settles_their_usage(
     isolated_capacity_session_factory, monkeypatch, limited_budget: bool,
 ) -> None:
     """The API claim and control host use a real ledger with an in-process launcher."""
+    from src.worker.remote import host as remote_host
+
     worker, tenant = uuid4(), uuid4()
     lease = RemoteOwnerLease(
         worker_id=worker, owner_id=uuid4(), launcher_id=uuid4(), session_generation=1, declared_slots=4,
@@ -7232,8 +7234,6 @@ async def test_queue_depth_prepares_four_workflows_and_settles_their_usage(
             pids = set()
             written_at = {}
             route_lock_ms = {}
-            from src.worker.remote import host as remote_host
-
             async def concurrent_reserve(db, *args, route_id, **kwargs):
                 pids.add(await db.scalar(select(func.pg_backend_pid())))
                 await barrier.wait()
@@ -7336,10 +7336,18 @@ async def test_queue_depth_prepares_four_workflows_and_settles_their_usage(
             await blocker.scalar(select(CloudflareInstallation.id).where(
                 CloudflareInstallation.id == installation_id,
             ).with_for_update(key_share=True))
-            bridge.heartbeat_at = asyncio.get_running_loop().time()
-            executor._start(first)
-            async with asyncio.timeout(5):
-                await all_prepared.wait()
+            async def slow_spend_read(db, worker_id, installation_id):
+                # Each read is faster than the one-second I/O budget. Four
+                # reads serialize behind the same account's activity upsert.
+                admission = cloudflare_admission._scoped_cloudflare_admission(worker_id, installation_id)
+                return await db.scalar(admission.add_columns(func.pg_sleep(0.35))) is not None
+
+            with monkeypatch.context() as pressure:
+                pressure.setattr(remote_host, "scoped_cloudflare_claim_allowed", slow_spend_read)
+                bridge.heartbeat_at = asyncio.get_running_loop().time()
+                executor._start(first)
+                async with asyncio.timeout(5):
+                    await all_prepared.wait()
             await blocker.rollback()
         assert {command["payload"]["engine_slot"] for command in outgoing} == {0, 1, 2, 3}
         assert sum("prepare_by" in command["payload"] for command in outgoing) == 3
