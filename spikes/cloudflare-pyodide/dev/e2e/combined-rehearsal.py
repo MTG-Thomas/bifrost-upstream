@@ -2050,8 +2050,9 @@ def exercise_native_start(fixture, trial, mode):
                 'closed', r.container_envelope ? 'registry_closed_at',
                 'hello', w.remote_hello_sequence, 'absent', r.container_envelope->'settled_absent'
             ) ORDER BY r.container_reserved_at) FROM cloudflare_worker_reservations r
-            JOIN execution_workers w ON w.id=r.worker_id WHERE r.canary_job_id='{job}'""")
-        assert all(row["closed"] and row["retired"] for row in rows)
+            JOIN execution_workers w ON w.id=r.worker_id
+            WHERE r.canary_job_id='{job}' AND r.scope='containers'""")
+        assert len(rows) == 2 and all(row["closed"] and row["retired"] for row in rows), rows
         assert rows[0]["absent"] is True and rows[0]["hello"] == 0
         assert datetime.fromisoformat(rows[0]["retired"]) <= datetime.fromisoformat(rows[1]["reserved"])
         evidence("native-start-qualification", {"mode": mode, "status": state["status"], "canaries": attempts})
