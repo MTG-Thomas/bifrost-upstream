@@ -35,6 +35,7 @@ QUALIFICATION_DEFERRED_KEY = "container_qualification_deferred_revision"
 QUALIFICATION_DEFERRED_RELEASE_KEY = "container_qualification_deferred_release"
 # Match the provider registry's allowance when comparing the two clocks.
 CONTAINER_CLOCK_SKEW = timedelta(seconds=3)
+CANARY_DEADLINE_SECONDS = 45
 CONTAINER_CANARY_RETIRE_SECONDS = 80
 CONTAINER_ACTOR_SAMPLE_MAX_GAP = timedelta(seconds=8)
 CONTAINER_ACTOR_MISSING_WINDOW = timedelta(seconds=30)

@@ -29,7 +29,7 @@ from src.services.platform_job_lease import LeaseLost, hold_lease
 from src.services.worker_ingress import seal_capacity_canary
 from src.services.worker_ingress_probes import CanaryFailure, RuntimeCanary
 from src.services.worker_pool.cloudflare_admission import ManagedCloudflareScope
-from src.services.worker_pool.cloudflare_containers_policy import CONTAINERS_SCOPE, container_deadline_sql
+from src.services.worker_pool.cloudflare_containers_policy import CANARY_DEADLINE_SECONDS, CONTAINERS_SCOPE, container_deadline_sql
 from src.services.worker_pool.cloudflare_credentials import load_managed_control_key
 from src.services.worker_pool.cloudflare_policy import cloudflare_workers_remain
 from src.services.worker_pool.cloudflare_provisioning import (
@@ -54,9 +54,6 @@ from src.worker.remote.protocol import (
     WORKERS_DEADLINE_DRAIN_SECONDS,
     cloudflare_slots,
 )
-
-CANARY_DEADLINE_SECONDS = 45
-
 
 def _active_lease() -> ColumnElement[bool]:
     pin = CloudflareWorkerReservation

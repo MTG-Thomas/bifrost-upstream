@@ -65,7 +65,7 @@ from src.services.work_dispatch import (
 from src.services.worker_ingress_probes import CanaryFailure, probe_worker_ingress
 from src.services.worker_pool import cloudflare_tunnel
 from src.services.worker_pool.cloudflare_admission import PrimaryPool, joint_container_readiness
-from src.services.worker_pool.cloudflare_canary import CANARY_DEADLINE_SECONDS, canary_session_failure, run_workers_canary
+from src.services.worker_pool.cloudflare_canary import canary_session_failure, run_workers_canary
 from src.services.worker_pool.cloudflare_containers_admission import ContainerAdmissionRefused, reserve_container_canary
 from src.services.worker_pool.cloudflare_containers_control import (
     observe_qualifying_container,
@@ -88,6 +88,7 @@ from src.services.worker_pool.cloudflare_containers_egress import (
     verify_container_egress,
 )
 from src.services.worker_pool.cloudflare_containers_policy import (
+    CANARY_DEADLINE_SECONDS,
     CONTAINER_CANARY_RETIRE_SECONDS,
     CONTAINERS_QUALIFICATION_DEFERRED,
     CONTAINERS_SCOPE,
@@ -698,6 +699,7 @@ async def _qualify_container_revision(
         if refresh:
             return None
         raise PlatformJobRequiresAction("Verify Cloudflare Containers Readiness", {"code": "CF_CONTAINERS_UNVERIFIED"})
+
     async def qualify_one(
         reserved: CloudflareWorkerReservation,
     ) -> tuple[VerifiedEgress | None, CanaryFailure | None, bool, PlatformJobFailure | None]:

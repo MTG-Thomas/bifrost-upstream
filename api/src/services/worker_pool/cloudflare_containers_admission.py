@@ -39,7 +39,6 @@ from src.services.worker_pool.cloudflare_admission import (
     read_managed_worker_occupancy,
     workers_release_matches,
 )
-from src.services.worker_pool.cloudflare_canary import CANARY_DEADLINE_SECONDS
 from src.services.worker_pool.cloudflare_containers_egress import (
     EGRESS_PROOF_MAX_AGE,
     VerifiedEgress,
@@ -47,6 +46,7 @@ from src.services.worker_pool.cloudflare_containers_egress import (
     record_egress_refresh_failure,
 )
 from src.services.worker_pool.cloudflare_containers_policy import (
+    CANARY_DEADLINE_SECONDS,
     CONTAINER_ACTOR_MISSING_WINDOW,
     CONTAINER_CANARY_RETIRE_SECONDS,
     CONTAINERS_CLEANUP_PENDING,
