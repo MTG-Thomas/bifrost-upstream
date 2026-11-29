@@ -2,16 +2,85 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc09 candidate is `81ca275985c417d279a7a955a70add440be59448`
-on local branch `t3/cloudflare-release-rc09`, for tag
-`v2.0.0-rc.2026112901`. It records Container destroy evidence and retains
-sanitized prior-attempt failures on the shared PlatformJob surface.
-The migration `20261129_platform_job_attempts` adds a nullable JSON column.
-The capacity and SDK protocols, and the minimum CLI version, are unchanged.
+The rc10 candidate is `35f7f9f4ccd41474279f70f812148256d9d46cd8` on local branch
+`t3/cloudflare-release-rc10`, for tag `v2.0.0-rc.2026113001`.
+The approved release body is byte-identical at blob `e4d7f006`.
+The candidate tree's copy of this file names rc09. This receipt pins the
+tested rc10 commit. The capacity and SDK protocols, minimum CLI version
+and database schema are unchanged from rc09.
 
-The approved release body is byte-identical (blob `e4d7f006`). The tag pins
-the tested commit before this documentation receipt. The candidate's copy of
-this file names the preceding rc09 candidate `95ee02b68`.
+## RC10 Evidence and Qualification
+
+Attempt 11 on rc09 reached the fenced placement path. Cloudflare returned
+`missing` on 24 exact actor reads over 46.211 seconds. The guest never
+enrolled, and Enable retired the reservation with its full charge.
+The earlier receipt could represent a native rejection or a start that
+returned before any visible placement. Image availability is a documented
+placement factor. This trace does not establish regional propagation as
+the cause.
+
+The actor's start ticket now journals the request and result timestamps
+and whether native start returned or rejected. It preserves a fixed error
+name for a rejection. Only `TimeoutError` and `NetworkError` are treated
+as transient. The native API documents synchronous errors for invalid
+configuration. It returns before the container is ready and supplies no
+documented structured scheduler error code. Bifrost retains no error
+message, provider payload, or text-derived heuristic. [Cloudflare native
+Container API](https://developers.cloudflare.com/containers/api/durable-object-container/)
+
+The owned image journal records the first durable observation of
+`ready` for the exact digest. Each native start records that timestamp
+and the millisecond interval to the request. Older image receipts can have
+an unknown ready time. [Image preparation API](https://developers.cloudflare.com/api/resources/containers/subresources/images/methods/prepare/)
+[Cloudflare placement](https://developers.cloudflare.com/containers/concepts/placement/)
+
+Enable may reserve one replacement after the original canary times out.
+The same job and lease must own the first pin. It must have a closed exact
+actor fence, committed absence settlement, and acknowledged registry
+retirement. The actor must have no enrollment, ACK, SDK witness, observed
+provider start or terminal state, or Bifrost destroy. The scoped stop
+receipt must report no running container before stop. One of these
+additional signals is required.
+
+- A classified transient native rejection plus exact missing readback.
+- A returned native start followed by at least 30 seconds of exact missing
+  samples. Samples must be no more than eight seconds apart, with no
+  contradictory exact read. A single 404 provides no replacement authority.
+
+The second reservation goes through the existing quota, spend and seat
+admission. Admission leaves time for qualification, retirement, and the
+Workers witness before the original Enable deadline. The durable job cap
+is two. Enrolled or observed runtime failures retain the existing terminal
+qualification behavior. The Capacity evidence and PlatformJob result keep
+both attempts and the replacement reason. The generic PlatformJob retry
+history continues to describe whole job attempts.
+
+The hosted runner enforces its two-canary total in the installation policy.
+If a replacement consumes that allowance, the trial can finish the
+enabled workflow and Scale In, then goes directly to Disconnect.
+
+## RC10 Verification
+
+CT128 focused verification used the exact candidate source. All checks ran
+against local stubs, Miniflare, Docker, and the disposable database.
+
+| Check | Result |
+| --- | --- |
+| Focused API and contract tests | 542 passed |
+| Container capacity persistence | 11 passed |
+| `./test.sh quality api` | Passed |
+| Container runner tests | 34 passed |
+| Container registry, relay and guest hook Node tests | 27 passed |
+| Docker guest startup cases | 14 passed |
+| Native start rejection | Replacement qualified with `transient-native-rejection` and a recorded `TimeoutError` |
+| Native start returned, placement missing once | Replacement qualified with `placement-never-visible` |
+| Native start returned, both placements missing | `CF_CONTAINERS_UNVERIFIED` after exactly two reservations |
+| Canary ran and failed | `CF_CONTAINERS_UNVERIFIED` after one reservation |
+| Completed work reported `failed/137` after destroy | Passed |
+
+The broader CT128 run is tracked in
+`/tmp/bifrost-rc10-35f7f9f4c-suite-control` on the test host.
+Full-suite and remaining rehearsal results are pending.
 
 ## RC09 Verification
 
@@ -390,18 +459,20 @@ assertions and timeouts.
   control connection or hello, and the actor response did not survive.
   The fork published rc08 from `c860fa5fc`. Hosted attempt 9 qualified and
   ran one Container workflow.
-  The proposed tag is **`v2.0.0-rc.2026112901`**. Check both
+  The fork published rc09 from `81ca27598`. Hosted attempt 11 missed the
+  canary actor on every exact read.
+  The proposed tag is **`v2.0.0-rc.2026113001`**. Check both
   remotes for that exact tag and confirm the fork trial branch at the approval
   gate. The ten-digit suffix reserves it for fork trials and keeps the
   prerelease off `:latest`.
 - CI strips the leading `v` and sets both the API version and
-  `workers.release_version` to `2.0.0-rc.2026112901`. The version exceeds
+  `workers.release_version` to `2.0.0-rc.2026113001`. The version exceeds
   the CLI floor of `1.4.3`, and the API reconstructs the exact tag from the
   packaged Workers version. The CLI tarball uses PEP 440 metadata
-  `2.0.0rc2026112901`. The signer identity would be
-  `https://github.com/MTG-Thomas/bifrost-upstream/.github/workflows/ci.yml@refs/tags/v2.0.0-rc.2026112901`.
+  `2.0.0rc2026113001`. The signer identity would be
+  `https://github.com/MTG-Thomas/bifrost-upstream/.github/workflows/ci.yml@refs/tags/v2.0.0-rc.2026113001`.
 - The three plugin manifests match the prerelease version. The tag workflow
-  selects `product-updates/release-bodies/v2.0.0-rc.2026112901.md` by exact
+  selects `product-updates/release-bodies/v2.0.0-rc.2026113001.md` by exact
   filename. The earlier approved candidate bodies are retained.
   The general `scripts/release-check.sh` preflight requires a separately
   rendered Product Updates body with reviewed inventory metadata. The fork
@@ -417,10 +488,10 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026112901 81ca275985c417d279a7a955a70add440be59448 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026112901^{commit}')" = 81ca275985c417d279a7a955a70add440be59448 || exit 1
-git -c push.followTags=false push personal 81ca275985c417d279a7a955a70add440be59448:refs/heads/trial/cloudflare-containers-20261124
-git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112901:refs/tags/v2.0.0-rc.2026112901
+git tag -a v2.0.0-rc.2026113001 35f7f9f4ccd41474279f70f812148256d9d46cd8 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026113001^{commit}')" = 35f7f9f4ccd41474279f70f812148256d9d46cd8 || exit 1
+git -c push.followTags=false push personal 35f7f9f4ccd41474279f70f812148256d9d46cd8:refs/heads/trial/cloudflare-containers-20261124
+git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026113001:refs/tags/v2.0.0-rc.2026113001
 ```
 
 The tag runs the full CI test suite on the fork's GitHub Actions before
@@ -498,7 +569,7 @@ script names, namespace script references, application name and registry
 repository for collisions before activation. Retain unattributed rows in the
 foreign inventory. Verify the foreign inventory after Disconnect and check
 that journaled namespace IDs are absent. Run the current harness against the
-published rc09 image pins. See the
+published rc10 image pins. See the
 [hosted response audit](../e2e/CONTAINERS-HOSTED-RESPONSE-AUDIT.md).
 For Existing HTTPS the zone is operator metadata and the
 runner does not send it or mutate DNS. The `.env` operator credentials and
@@ -519,12 +590,12 @@ the runner config stay private. Set the config mode to `0600`.
 }
 ```
 
-After rc09 is published and approved for the trial, pin the Compose project
+After rc10 is published and approved for the trial, pin the Compose project
 to its published API and client digests and verify the signed Linux digest.
 From that project directory, call the runner from the separate candidate
 checkout using the approved private config.
 
 ```sh
-python3 /absolute/rc09-harness/spikes/cloudflare-pyodide/dev/e2e/combined-rehearsal.py \
+python3 /absolute/rc10-harness/spikes/cloudflare-pyodide/dev/e2e/combined-rehearsal.py \
   --containers-hosted-shape --hosted-containers-config /absolute/private/containers-trial.json
 ```
