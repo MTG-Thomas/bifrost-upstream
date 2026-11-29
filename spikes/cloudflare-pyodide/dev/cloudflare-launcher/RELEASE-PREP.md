@@ -2,18 +2,60 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc08 candidate is `c860fa5fc4a1fbb2d39b94236be04cf936335e19`
-on local branch `t3/cloudflare-release-rc08`, for tag
-`v2.0.0-rc.2026112802`. It adds pre-hello startup classification and retains
-exact-actor provider observations through retirement and Disconnect.
-Capacity and SDK protocol versions are unchanged. No migration is required.
-See [Container startup before hello](RC08-PRE-HELLO.md) for the exit codes
-and the limits of the local reproduction.
+The rc09 candidate is `95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3`
+on local branch `t3/cloudflare-release-rc09`, for tag
+`v2.0.0-rc.2026112901`. It records Container destroy evidence and retains
+sanitized prior-attempt failures on the shared PlatformJob surface.
+The migration `20261129_platform_job_attempts` adds a nullable JSON column.
+The capacity and SDK protocols, and the minimum CLI version, are unchanged.
 
 The approved release body is byte-identical (blob `e4d7f006`). The tag pins
-the tested commit before this documentation receipt. The candidate's copy
-of this file names the earlier rc08 candidate `15cd01bde`. Use this receipt for
-the exact tag target and commands.
+the tested commit before this documentation receipt. The candidate's copy of
+this file names the preceding rc08 release `c860fa5fc`.
+
+## RC09 Verification
+
+Attempt 9 on rc08 qualified with a signed canary ACK and SDK witness, then
+committed a Cloudflare Container workflow as Success. Both placements were
+reported as `failed/137`. The provider reported the stops 602 ms after the
+canary ACK and 4.861 s after the workflow completed. Those intervals, and
+the immediate destroy path, support the operator's explanation. They did not
+record the time Bifrost requested the destroy.
+
+Rc09 correlates an exact actor's acknowledged destroy and provider exit 137
+when the stop falls within 30 seconds after the request. Missing, late or
+unacknowledged requests leave exit 137 unexplained. The reason and verified
+work completion time are advisory and do not decide qualification, settlement
+or billing. Request reason `drain` covers stops without a more specific
+verified trigger.
+
+PlatformJob HTTP status and WebSocket progress retain the attempt ordinal,
+structured error code and exception class for each retry, up to the job's
+retry count. Older job rows report an empty history. No message text is
+copied into that history.
+
+Workers prewarm bookings from different launchers can still contend on the
+same installation spend ledger row. An optional preparation that exceeds its
+existing one-second database budget fails closed, logs
+`prewarm_booking_io_timeout`, and leaves the dispatch available for ordinary
+placement.
+
+CT128 verified the exact source commit with 513 focused tests, 9 Container
+persistence cases, and API quality. The focused selection ran DTO parity and
+the CLI contract fingerprint. Client types were regenerated from OpenAPI.
+The runner passed 33 tests, the Node suite passed 27 tests, and the direct
+Docker startup suite passed 14 checks.
+
+The local hosted-shaped rehearsal with `--exercise-exact-hosted-conditions
+--exercise-destroy-137` completed Enable, overflow work, Scale In, re-Enable
+and Disconnect. The two canaries and the workflow each settled an exact
+`failed/137` placement and showed the matching destroy evidence in Capacity.
+Disconnect verified four trial scripts and six trial namespaces absent, no
+live reservations, and unchanged foreign inventory.
+
+The Proxmox command ledger is `/tmp/bifrost-rc09-95ee02b68-suite-control`.
+The candidate's CT128 logs and JUnit reports use the same prefix.
+Broad backend and client suites and the remaining rehearsal modes are pending.
 
 ## RC08 Review Follow-up
 
@@ -319,18 +361,20 @@ assertions and timeouts.
   The fork then published rc06 from `57eb89041479db9d62e900ebaa1803dee2f0e5b0`.
   The fork published rc07 from `03ee50c27`. Hosted attempt 8 reached no
   control connection or hello, and the actor response did not survive.
-  The proposed tag is **`v2.0.0-rc.2026112802`**. Check both
+  The fork published rc08 from `c860fa5fc`. Hosted attempt 9 qualified and
+  ran one Container workflow.
+  The proposed tag is **`v2.0.0-rc.2026112901`**. Check both
   remotes for that exact tag and confirm the fork trial branch at the approval
   gate. The ten-digit suffix reserves it for fork trials and keeps the
   prerelease off `:latest`.
 - CI strips the leading `v` and sets both the API version and
-  `workers.release_version` to `2.0.0-rc.2026112802`. The version exceeds
+  `workers.release_version` to `2.0.0-rc.2026112901`. The version exceeds
   the CLI floor of `1.4.3`, and the API reconstructs the exact tag from the
   packaged Workers version. The CLI tarball uses PEP 440 metadata
-  `2.0.0rc2026112802`. The signer identity would be
-  `https://github.com/MTG-Thomas/bifrost-upstream/.github/workflows/ci.yml@refs/tags/v2.0.0-rc.2026112802`.
+  `2.0.0rc2026112901`. The signer identity would be
+  `https://github.com/MTG-Thomas/bifrost-upstream/.github/workflows/ci.yml@refs/tags/v2.0.0-rc.2026112901`.
 - The three plugin manifests match the prerelease version. The tag workflow
-  selects `product-updates/release-bodies/v2.0.0-rc.2026112802.md` by exact
+  selects `product-updates/release-bodies/v2.0.0-rc.2026112901.md` by exact
   filename. The earlier approved candidate bodies are retained.
   The general `scripts/release-check.sh` preflight requires a separately
   rendered Product Updates body with reviewed inventory metadata. The fork
@@ -346,10 +390,10 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026112802 c860fa5fc4a1fbb2d39b94236be04cf936335e19 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026112802^{commit}')" = c860fa5fc4a1fbb2d39b94236be04cf936335e19 || exit 1
-git -c push.followTags=false push personal c860fa5fc4a1fbb2d39b94236be04cf936335e19:refs/heads/trial/cloudflare-containers-20261124
-git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112802:refs/tags/v2.0.0-rc.2026112802
+git tag -a v2.0.0-rc.2026112901 95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026112901^{commit}')" = 95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3 || exit 1
+git -c push.followTags=false push personal 95ee02b68555c908ab3b8fdd3e7c12e0c737c3d3:refs/heads/trial/cloudflare-containers-20261124
+git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026112901:refs/tags/v2.0.0-rc.2026112901
 ```
 
 The tag runs the full CI test suite on the fork's GitHub Actions before
@@ -427,7 +471,7 @@ script names, namespace script references, application name and registry
 repository for collisions before activation. Retain unattributed rows in the
 foreign inventory. Verify the foreign inventory after Disconnect and check
 that journaled namespace IDs are absent. Run the current harness against the
-published rc06 image pins. See the
+published rc09 image pins. See the
 [hosted response audit](../e2e/CONTAINERS-HOSTED-RESPONSE-AUDIT.md).
 For Existing HTTPS the zone is operator metadata and the
 runner does not send it or mutate DNS. The `.env` operator credentials and
@@ -448,12 +492,12 @@ the runner config stay private. Set the config mode to `0600`.
 }
 ```
 
-After rc08 is published and approved for the trial, pin the Compose project
+After rc09 is published and approved for the trial, pin the Compose project
 to its published API and client digests and verify the signed Linux digest.
 From that project directory, call the runner from the separate candidate
 checkout using the approved private config.
 
 ```sh
-python3 /absolute/shared-account-harness/spikes/cloudflare-pyodide/dev/e2e/combined-rehearsal.py \
+python3 /absolute/rc09-harness/spikes/cloudflare-pyodide/dev/e2e/combined-rehearsal.py \
   --containers-hosted-shape --hosted-containers-config /absolute/private/containers-trial.json
 ```
