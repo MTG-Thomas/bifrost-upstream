@@ -2,7 +2,7 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc10 candidate is `707b85681f2eeb432b38333150d88e253a727ab6` on local branch
+The rc10 candidate is `bd4ec407452c3b41cb3bbce94999f8a40fd163e9` on local branch
 `t3/cloudflare-release-rc10`, for tag `v2.0.0-rc.2026113001`.
 The approved release body is byte-identical at blob `e4d7f006`.
 The candidate tree's copy of this file names an earlier rc10 commit.
@@ -78,12 +78,25 @@ enabled workflow and Scale In, then goes directly to Disconnect.
 
 ## RC10 Review Verification
 
-The exact candidate's verification is in progress. The CT128 command
-ledger is `/tmp/bifrost-rc10-707b85681-suite-control` on Proxmox.
-The initial review-fixture assertion treated the runtime allocation of
-121 seconds as the full deadline. The signed pin also includes its
-start allowance and the release's cleanup allowance. The corrected
-test reads the stored envelope and checks the deadline plus skew.
+CT128 passed 549 focused API and contract tests, 30 persistence
+cases, API quality, 34 runner tests, 31 Node tests, and 14 Docker
+startup cases on the exact candidate. The delayed Docker placement
+started after absence settlement. The alarm issued its destroy request
+4 ms after the first hard deadline. Bifrost booked the replacement
+3.14 seconds after that deadline, and the harness observed the first
+placement stopped before the replacement's native start. Enable
+succeeded, and teardown retained the foreign inventory and removed
+all trial resources.
+
+The full suites and remaining rehearsal modes are in progress. The
+CT128 command ledger is `/tmp/bifrost-rc10-bd4ec4074-suite-control` on
+Proxmox. Logs and artifacts use `/tmp/bifrost-rc10-bd4ec4074-*`.
+
+The initial fixture assertion used 121 seconds as the entire pin
+lifetime. The envelope also includes the start and cleanup allowances.
+The corrected test uses that envelope and checks the cutoff and skew.
+Pyright and Ruff also caught optional journal access and imports in
+the test and rehearsal. Both checks passed after those corrections.
 
 ## Earlier RC10 Verification
 
@@ -536,9 +549,9 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026113001 707b85681f2eeb432b38333150d88e253a727ab6 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026113001^{commit}')" = 707b85681f2eeb432b38333150d88e253a727ab6 || exit 1
-git -c push.followTags=false push personal 707b85681f2eeb432b38333150d88e253a727ab6:refs/heads/trial/cloudflare-containers-20261124
+git tag -a v2.0.0-rc.2026113001 bd4ec407452c3b41cb3bbce94999f8a40fd163e9 -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026113001^{commit}')" = bd4ec407452c3b41cb3bbce94999f8a40fd163e9 || exit 1
+git -c push.followTags=false push personal bd4ec407452c3b41cb3bbce94999f8a40fd163e9:refs/heads/trial/cloudflare-containers-20261124
 git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026113001:refs/tags/v2.0.0-rc.2026113001
 ```
 
