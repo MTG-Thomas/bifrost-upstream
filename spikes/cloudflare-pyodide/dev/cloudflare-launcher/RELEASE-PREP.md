@@ -2,10 +2,10 @@
 
 **Prepared locally. Publication is held for the frozen-target release review,
 owner approval, and fork settings checks.**
-The rc10 candidate is `35f7f9f4ccd41474279f70f812148256d9d46cd8` on local branch
+The rc10 candidate is `09f8a3c8457feecc8c53b04bcde93d35312ffc2e` on local branch
 `t3/cloudflare-release-rc10`, for tag `v2.0.0-rc.2026113001`.
 The approved release body is byte-identical at blob `e4d7f006`.
-The candidate tree's copy of this file names rc09. This receipt pins the
+The candidate tree's copy of this file names an earlier rc10 commit. This receipt pins the
 tested rc10 commit. The capacity and SDK protocols, minimum CLI version
 and database schema are unchanged from rc09.
 
@@ -61,7 +61,7 @@ enabled workflow and Scale In, then goes directly to Disconnect.
 
 ## RC10 Verification
 
-CT128 focused verification used the exact candidate source. All checks ran
+The first rc10 candidate (`35f7f9f4c`) passed focused verification. All checks ran
 against local stubs, Miniflare, Docker, and the disposable database.
 
 | Check | Result |
@@ -78,8 +78,16 @@ against local stubs, Miniflare, Docker, and the disposable database.
 | Canary ran and failed | `CF_CONTAINERS_UNVERIFIED` after one reservation |
 | Completed work reported `failed/137` after destroy | Passed |
 
-The broader CT128 run is tracked in
-`/tmp/bifrost-rc10-35f7f9f4c-suite-control` on the test host.
+The first candidate passed the full unit suite (14,888 tests). Its
+filtered platform e2e run found that the new replacement fence also blocked
+requalification after a previously successful pending proof became invalid.
+Two diagnostics assertions also omitted the additive per-canary history.
+The corrected candidate preserves requalification only after a pending
+proof with ACK and SDK evidence has settled and retired. The absence retry
+still requires its own exact actor and lease evidence.
+
+The corrected candidate's CT128 run is tracked in
+`/tmp/bifrost-rc10-09f8a3c84-suite-control` on the test host.
 Full-suite and remaining rehearsal results are pending.
 
 ## RC09 Verification
@@ -488,9 +496,9 @@ destination branch. Use only the explicit `personal` refspecs below.
 Never use `git push --tags` or `git push --follow-tags`. The commands remain unrun.
 
 ```sh
-git tag -a v2.0.0-rc.2026113001 35f7f9f4ccd41474279f70f812148256d9d46cd8 -m "Cloudflare Containers Trial"
-test "$(git rev-parse 'v2.0.0-rc.2026113001^{commit}')" = 35f7f9f4ccd41474279f70f812148256d9d46cd8 || exit 1
-git -c push.followTags=false push personal 35f7f9f4ccd41474279f70f812148256d9d46cd8:refs/heads/trial/cloudflare-containers-20261124
+git tag -a v2.0.0-rc.2026113001 09f8a3c8457feecc8c53b04bcde93d35312ffc2e -m "Cloudflare Containers Trial"
+test "$(git rev-parse 'v2.0.0-rc.2026113001^{commit}')" = 09f8a3c8457feecc8c53b04bcde93d35312ffc2e || exit 1
+git -c push.followTags=false push personal 09f8a3c8457feecc8c53b04bcde93d35312ffc2e:refs/heads/trial/cloudflare-containers-20261124
 git -c push.followTags=false push personal refs/tags/v2.0.0-rc.2026113001:refs/tags/v2.0.0-rc.2026113001
 ```
 
