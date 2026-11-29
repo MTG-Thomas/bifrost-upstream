@@ -9,7 +9,7 @@ from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from shared.models import CloudflareCapacityPolicy
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
