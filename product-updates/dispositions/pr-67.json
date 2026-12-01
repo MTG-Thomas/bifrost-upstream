@@ -1,0 +1,13 @@
+{
+  "key": "pr:67",
+  "classification": "omit",
+  "entry_ids": [],
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/67",
+      "https://github.com/gobifrost/bifrost/blob/a88f1ce9afa9c00eedb08921fb602efd3cc3cf51/docs/product-updates-authoring.md"
+    ]
+  },
+  "reason": "Dependency security fix (cross-spawn 7.0.6 -> 7.1.2, GHSA-ghv9-86vm-4v8m) in development tooling; no customer-facing change. CI and dependency security review remain required."
+}
