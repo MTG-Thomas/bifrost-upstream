@@ -270,8 +270,10 @@
 | POST | `/api/github/app/reuse` |
 | POST | `/api/github/app/select` |
 | GET | `/api/github/app/setup` |
+| DELETE | `/api/github/app/setup/{setup_id}` |
 | GET | `/api/github/app/solution-sources` |
 | DELETE | `/api/github/app/solution-sources/{source_id}` |
+| DELETE | `/api/github/app/solution-sources/{source_id}/credentials` |
 | GET | `/api/github/branches` |
 | POST | `/api/github/changes` |
 | POST | `/api/github/commit` |
@@ -300,6 +302,10 @@
 | POST | `/api/identities` |
 | DELETE | `/api/identities/{identity_id}` |
 | PATCH | `/api/identities/{identity_id}` |
+| GET | `/api/identities/{identity_id}/federated-credentials` |
+| POST | `/api/identities/{identity_id}/federated-credentials` |
+| DELETE | `/api/identities/{identity_id}/federated-credentials/{credential_id}` |
+| PATCH | `/api/identities/{identity_id}/federated-credentials/{credential_id}` |
 | GET | `/api/identity-providers` |
 | POST | `/api/identity-providers` |
 | GET | `/api/identity-providers/domains` |
@@ -316,6 +322,10 @@
 | GET | `/api/integrations` |
 | POST | `/api/integrations` |
 | GET | `/api/integrations/by-name/{name}` |
+| GET | `/api/integrations/{definition_id}/instances` |
+| POST | `/api/integrations/{definition_id}/instances` |
+| DELETE | `/api/integrations/{definition_id}/instances/{instance_id}` |
+| PATCH | `/api/integrations/{definition_id}/instances/{instance_id}` |
 | DELETE | `/api/integrations/{integration_id}` |
 | GET | `/api/integrations/{integration_id}` |
 | PUT | `/api/integrations/{integration_id}` |
@@ -452,6 +462,7 @@
 | GET | `/api/platform/scheduler/tasks/{task_id}/runs` |
 | GET | `/api/platform/stuck-history` |
 | GET | `/api/platform/workers` |
+| GET | `/api/platform/workers/instances` |
 | GET | `/api/platform/workers/metrics` |
 | GET | `/api/platform/workers/stats` |
 | GET | `/api/platform/workers/{worker_id}` |
@@ -527,6 +538,12 @@
 | POST | `/api/sdk/integrations/find_mapping` |
 | POST | `/api/sdk/integrations/get` |
 | POST | `/api/sdk/integrations/get_mapping` |
+| POST | `/api/sdk/integrations/instances/delete_mapping` |
+| POST | `/api/sdk/integrations/instances/find_mapping` |
+| POST | `/api/sdk/integrations/instances/get` |
+| POST | `/api/sdk/integrations/instances/get_mapping` |
+| POST | `/api/sdk/integrations/instances/list_mappings` |
+| POST | `/api/sdk/integrations/instances/upsert_mapping` |
 | POST | `/api/sdk/integrations/list_mappings` |
 | POST | `/api/sdk/integrations/refresh_token` |
 | POST | `/api/sdk/integrations/upsert_mapping` |
@@ -673,6 +690,12 @@
 | POST | `/auth/admin/revoke-user` |
 | GET | `/auth/app-connections/{request_id}` |
 | POST | `/auth/app-connections/{request_id}` |
+| POST | `/auth/app-frame-signin/code` |
+| POST | `/auth/app-frame-signin/exchange` |
+| POST | `/auth/app-frame-signin/logout` |
+| POST | `/auth/app-frame-signin/refresh` |
+| GET | `/auth/app-frame-signin/settings` |
+| PUT | `/auth/app-frame-signin/settings` |
 | GET | `/auth/authorization` |
 | POST | `/auth/device/authorize` |
 | POST | `/auth/device/code` |

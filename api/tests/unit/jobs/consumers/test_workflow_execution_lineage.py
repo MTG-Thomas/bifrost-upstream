@@ -387,3 +387,106 @@ async def test_routed_context_carries_the_dispatch_trace_context_only_when_traci
     with trace.use_span(span):
         context = await routed_context()
     assert context["traceparent"] == f"00-{'ab' * 16}-{'cd' * 8}-01"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source_type", "pending_context", "expected"),
+    [
+        ("webhook", {"event": {"type": "custom.topic"}}, "webhook"),
+        ("schedule", {"event": {}}, "schedule"),
+        ("topic", {"event": {}}, "topic"),
+        (None, {"event": {}}, "event"),
+        (None, {"form_id": RUN_USER_ID}, "form"),
+        (None, {"agent_id": RUN_USER_ID}, "agent"),
+        (None, {"api_key_id": RUN_USER_ID}, "api_key"),
+        (None, {}, "direct"),
+    ],
+)
+async def test_trigger_source_reaches_the_worker_with_telemetry_off(
+    monkeypatch, source_type, pending_context, expected
+):
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    message = {**MESSAGE, "event_source_type": source_type} if source_type else MESSAGE
+    consumer = _consumer()
+
+    with (
+        patch(f"{MODULE}.create_execution", new=AsyncMock()),
+        patch(f"{MODULE}.publish_execution_update", new=AsyncMock()),
+        patch(f"{MODULE}.publish_history_update", new=AsyncMock()),
+        patch("src.services.execution.queue_tracker.request_queue_position_refresh", new=Mock()),
+    ):
+        await consumer.process_message(message, _claimed(**pending_context))  # type: ignore[arg-type]
+
+    assert consumer._pool.route_execution.await_args.kwargs["context"]["trigger_source"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", [False, True], ids=["ownership-lost", "owned"])
+@pytest.mark.parametrize("owner", [None, UUID("00000000-0000-0000-0000-0000000000dd")])
+async def test_setup_failure_fences_terminal_write_and_notifications(written, owner) -> None:
+    with (
+        patch(f"{MODULE}.create_execution", new=AsyncMock(side_effect=RuntimeError("setup failed"))),
+        patch(f"{MODULE}.update_execution", new=AsyncMock(return_value=written)) as update,
+        patch(f"{MODULE}.publish_execution_update", new=AsyncMock()) as publish,
+        patch(f"{MODULE}.publish_history_update", new=AsyncMock()) as history,
+    ):
+        consumer = _consumer()
+        consumer.owner_worker_id = owner
+        await consumer.process_message({**MESSAGE, "sync": True}, _claimed())  # type: ignore[arg-type]
+
+    update.assert_awaited_once()
+    assert update.await_args.kwargs["owner_worker_id"] == owner
+    assert update.await_args.kwargs["error_message"] == "setup failed"
+    assert publish.await_count == int(written)
+    assert history.await_count == int(written)
+    assert consumer._redis_client.push_result.await_count == int(written)
+    consumer._pool.route_execution.assert_not_awaited()
+
+
+@pytest.mark.parametrize("written", [False, True])
+async def test_missing_workflow_notifies_only_after_an_owned_write(written) -> None:
+    from src.services.execution.service import WorkflowNotFoundError
+
+    with (
+        patch(
+            "src.services.execution.service.get_workflow_for_execution",
+            new=AsyncMock(side_effect=WorkflowNotFoundError),
+        ),
+        patch(f"{MODULE}.create_execution", new=AsyncMock()) as create,
+        patch(f"{MODULE}.update_execution", new=AsyncMock(return_value=written)) as update,
+        patch(f"{MODULE}.publish_execution_update", new=AsyncMock()) as publish,
+        patch(f"{MODULE}.publish_history_update", new=AsyncMock()) as history,
+    ):
+        consumer = _consumer()
+        consumer.owner_worker_id = UUID(EXECUTION_ID)
+        await consumer.process_message(
+            {"execution_id": EXECUTION_ID, "workflow_id": RUN_USER_ID, "sync": True},
+            _claimed(),  # type: ignore[arg-type]
+        )
+
+    create.assert_not_awaited()
+    update.assert_awaited_once()
+    assert update.await_args.kwargs["owner_worker_id"] == consumer.owner_worker_id
+    assert update.await_args.kwargs["result"]["error"] == "WorkflowNotFound"
+    assert publish.await_count == history.await_count == int(written)
+    assert consumer._redis_client.push_result.await_count == int(written)
+    consumer._pool.route_execution.assert_not_awaited()
+
+
+async def test_refused_setup_write_does_not_dispatch_or_notify() -> None:
+    with (
+        patch(f"{MODULE}.create_execution", new=AsyncMock(return_value=False)) as create,
+        patch(f"{MODULE}.publish_execution_update", new=AsyncMock()) as publish,
+        patch(f"{MODULE}.publish_history_update", new=AsyncMock()) as history,
+        patch("src.services.execution.queue_tracker.request_queue_position_refresh"),
+    ):
+        consumer = _consumer()
+        consumer.owner_worker_id = UUID(EXECUTION_ID)
+        await consumer.process_message(MESSAGE, _claimed())  # type: ignore[arg-type]
+
+    create.assert_awaited_once()
+    assert create.await_args.kwargs["owner_worker_id"] == consumer.owner_worker_id
+    publish.assert_not_awaited()
+    history.assert_not_awaited()
+    consumer._pool.route_execution.assert_not_awaited()

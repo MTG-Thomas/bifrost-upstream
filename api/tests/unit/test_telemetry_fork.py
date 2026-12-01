@@ -9,6 +9,7 @@ collector, database, or network.
 
 import sys
 import types
+from uuid import uuid4
 
 import pytest
 
@@ -152,6 +153,20 @@ def test_dependency_conflict_found_by_the_template_skips_http_instrumentation(mo
     assert telemetry._child_http_instrumentable is False
 
 
+def test_template_preparation_leaves_its_own_tracing_untouched(monkeypatch):
+    """The rehearsed run uses a private provider: the template exports
+    nothing, keeps its global provider and has no current span after."""
+    _fake_exporters(monkeypatch)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", _ENDPOINT)
+    before = trace_api._TRACER_PROVIDER
+    telemetry.prepare_child_telemetry()
+    assert telemetry._child_resource is not None
+    assert trace_api._TRACER_PROVIDER is before
+    assert trace_api.get_current_span() is trace_api.INVALID_SPAN
+    assert _FakeSpanExporter.created == []
+    assert telemetry.take_child_spans() == []
+
+
 def test_child_buffers_spans_without_an_exporter(monkeypatch):
     _prepared_child(monkeypatch)
 
@@ -164,7 +179,11 @@ def test_child_buffers_spans_without_an_exporter(monkeypatch):
 
     with trace_api.get_tracer(__name__).start_as_current_span("child.http", context=_parent_context()) as span:
         span.set_attribute("bifrost.child", True)
-        span.set_attribute("db.statement", "SELECT token FROM sessions")
+        span.set_attribute("url.full", "https://host/oauth/token?code=secret")
+        span.set_attribute("db.statement", "SELECT synthetic")
+        span.set_attribute("db.query.parameter.id", "synthetic")
+        span.set_attribute("redis.search.query", "@name:synthetic")
+        span.set_attribute("redis.search.xdoc_0.name", "synthetic")
     (wire,) = telemetry.take_child_spans()
     assert telemetry.take_child_spans() == []  # drained
     assert wire["name"] == "child.http" and wire["trace_id"] == _TRACE_ID
@@ -214,6 +233,29 @@ def test_child_run_span_parents_on_the_dispatch_and_marks_failure(monkeypatch):
     assert run2["status"] == (StatusCode.ERROR.value, None)  # message-like types are not exported
     assert run3["status"][0] == StatusCode.UNSET.value
     assert run2["parent"] is None  # no traceparent, so the run starts its own trace
+
+
+def test_child_run_span_exports_only_approved_identity_attributes(monkeypatch):
+    _prepared_child(monkeypatch)
+    org_id, install_id = uuid4(), str(uuid4())
+    context = {
+        "name": "Nightly Sync",
+        "organization": {"id": org_id, "name": "Customer Name"},
+        "solution_id": install_id,
+        "trigger_source": "schedule",
+    }
+
+    with telemetry.child_run_span("exec-1", context):
+        pass
+
+    startup, run = telemetry.take_child_spans()
+    assert run["attributes"] == {
+        "bifrost.execution.id": "exec-1",
+        "bifrost.organization.id": str(org_id),
+        "bifrost.solution.install.id": install_id,
+        "bifrost.trigger": "schedule",
+    }
+    assert startup["attributes"] == {"bifrost.execution.id": "exec-1"}
 
 
 def test_parent_relays_returned_spans_through_its_batch_processor(monkeypatch):

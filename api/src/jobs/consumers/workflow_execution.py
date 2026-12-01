@@ -34,7 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.constants import SYSTEM_USER_ID
 from src.core.database import get_db_context
-from src.core.pubsub import publish_execution_update, publish_history_update
+from src.core.pubsub import (
+    inline_execution_result,
+    publish_execution_update,
+    publish_history_update,
+)
 from src.core.redis_client import ActiveExecution, PendingExecution, get_redis_client
 from src.models.enums import ExecutionStatus
 from src.models.orm import Execution, User
@@ -309,8 +313,7 @@ class WorkflowExecutionConsumer:
     @staticmethod
     def _drop_fenced_result(execution_id: str) -> None:
         logger.warning(
-            "Dropped the result of a run this executor no longer holds "
-            "(it was declared lost and the run already ended)",
+            "Dropped a write for a run this executor no longer holds",
             extra={"execution_id": execution_id},
         )
 
@@ -451,12 +454,12 @@ class WorkflowExecutionConsumer:
         # Async callers await this terminal status notification. It must be
         # published after the durable commit (and sync handoff) but before any
         # deferred log, event, aggregate, history, or cache follow-up work.
-        # The result itself stays in PostgreSQL; clients fetch it from the
-        # result endpoint instead of receiving a redundant payload here.
+        # A small result rides inline so subscribers can settle without a
+        # follow-up read; larger results are read from the execution endpoint.
         await publish_execution_update(
             execution_id,
             status.value,
-            {"duration_ms": duration_ms},
+            {"duration_ms": duration_ms, **inline_execution_result(workflow_result)},
         )
         notification_ms = (time.perf_counter() - completion_started) * 1000
 
@@ -927,30 +930,16 @@ class WorkflowExecutionConsumer:
                     logger.error(f"Workflow not found: {workflow_id}")
                     duration_ms = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
                     error_msg = f"Workflow with ID '{workflow_id}' not found"
-                    await create_execution(
-                        execution_id=execution_id,
-                        workflow_name="unknown",
-                        parameters=parameters,
-                        org_id=org_id,
-                        user_id=user_id,
-                        user_name=user_name,
-                        form_id=form_id,
-                        api_key_id=api_key_id,
-                        status=ExecutionStatus.FAILED,
-                        execution_model="process",
-                        workflow_id=workflow_id,
-                        check_existing=True,
-                        lineage=lineage,
-                        impersonation_provenance=impersonation_provenance,
-                        execution_origin=execution_origin,
-                        agent_id=agent_id,
-                    )
-                    await update_execution(
+                    written = await update_execution(
                         execution_id=execution_id,
                         status=ExecutionStatus.FAILED,
                         result={"error": "WorkflowNotFound", "message": error_msg},
                         duration_ms=duration_ms,
+                        owner_worker_id=self.owner_worker_id,
                     )
+                    if not written:
+                        self._drop_fenced_result(execution_id)
+                        return
                     await publish_execution_update(execution_id, "Failed", {"error": error_msg})
                     await publish_history_update(
                         execution_id=execution_id,
@@ -979,8 +968,8 @@ class WorkflowExecutionConsumer:
 
             credential_route = self._pool.credential_route()
 
-            # Create PostgreSQL record with RUNNING status
-            await create_execution(
+            # Populate the claimed execution with resolved metadata.
+            written = await create_execution(
                 execution_id=execution_id,
                 workflow_name=workflow_name,
                 parameters=parameters,
@@ -998,7 +987,11 @@ class WorkflowExecutionConsumer:
                 execution_origin=execution_origin,
                 agent_id=agent_id,
                 credential_version=credential_version_for(credential_route.protocol),
+                owner_worker_id=self.owner_worker_id,
             )
+            if not written:
+                self._drop_fenced_result(execution_id)
+                return
             execution_created_ms = (time.perf_counter() - dispatch_started) * 1000
             if not is_sync:
                 await publish_execution_update(execution_id, "Running")
@@ -1078,6 +1071,22 @@ class WorkflowExecutionConsumer:
                 # but cannot claim a direct-human policy exception.
                 logger.warning("Execution %s has no current runtime authority", execution_id)
 
+            # Use the source from the durable dispatch. Older event dispatches
+            # still identify themselves as events even without a source type.
+            event_source_type = message_data.get("event_source_type")
+            if event_source_type in ("webhook", "schedule", "topic"):
+                trigger_source = event_source_type
+            elif event_data is not None:
+                trigger_source = "event"
+            elif form_id:
+                trigger_source = "form"
+            elif agent_id:
+                trigger_source = "agent"
+            elif api_key_id:
+                trigger_source = "api_key"
+            else:
+                trigger_source = "direct"
+
             # Build context for worker process
             context_data = {
                 "execution_id": execution_id,
@@ -1112,6 +1121,7 @@ class WorkflowExecutionConsumer:
                 "file_path": file_path,  # Path for __file__ injection and fallback loading
                 "content_hash": content_hash,  # Pinned hash at dispatch time
                 "event": event_data,  # EventContext dict (None if not event-triggered)
+                "trigger_source": trigger_source,
                 "solution_id": solution_id,  # Install id if solution-managed (else None)
                 "solution_global_repo_access": solution_global_repo_access,
                 "artifact_workspace_id": artifact_workspace_id,
@@ -1122,8 +1132,7 @@ class WorkflowExecutionConsumer:
             if credentials.refresh_token is not None:
                 context_data["engine_refresh_token"] = credentials.refresh_token
 
-            # The forked child parents its run span on the active dispatch
-            # span; nothing is written when telemetry is off.
+            # The forked child parents its run span on the active dispatch span.
             from src.core.telemetry import inject_traceparent
 
             inject_traceparent(context_data)
@@ -1181,13 +1190,17 @@ class WorkflowExecutionConsumer:
             error_msg = str(e)
             error_type = type(e).__name__
 
-            await update_execution(
+            written = await update_execution(
                 execution_id=execution_id,
                 status=ExecutionStatus.FAILED,
                 error_message=error_msg,
                 error_type=error_type,
                 duration_ms=duration_ms,
+                owner_worker_id=self.owner_worker_id,
             )
+            if not written:
+                self._drop_fenced_result(execution_id)
+                return
 
             await publish_execution_update(
                 execution_id,

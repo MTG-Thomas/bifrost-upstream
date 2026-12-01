@@ -43,7 +43,7 @@ from packaging.version import InvalidVersion, Version
 # Import credentials module directly (it's standalone)
 import bifrost.credentials as credentials
 from bifrost._workspace_lock import WorkspaceLock, WorkspaceLockError
-from bifrost.client import BifrostClient
+from bifrost.client import BifrostClient, BifrostUnavailableError, _device_login_post
 from bifrost.windows_credentials import CredentialStorageError
 from bifrost.ignore_patterns import (
     DEFAULT_IGNORE_PATTERNS as _CANONICAL_IGNORE_PATTERNS,
@@ -348,6 +348,9 @@ async def login_flow(api_url: str | None = None, auto_open: bool = True) -> bool
 
     Returns:
         True if login successful, False otherwise
+
+    Raises:
+        BifrostUnavailableError: A device-login request failed or timed out.
     """
     # Get API URL
     if not api_url:
@@ -361,7 +364,7 @@ async def login_flow(api_url: str | None = None, auto_open: bool = True) -> bool
     try:
         async with httpx.AsyncClient(base_url=api_url, timeout=30.0) as client:
             # Step 1: Request device code
-            response = await client.post("/auth/device/code")
+            response = await _device_login_post(client, api_url, "/auth/device/code")
             if response.status_code != 200:
                 print(f"Error requesting device code: {response.status_code}", file=sys.stderr)
                 return False
@@ -391,7 +394,9 @@ async def login_flow(api_url: str | None = None, auto_open: bool = True) -> bool
                     break
                 print(".", end="", flush=True)
 
-                poll_response = await client.post(
+                poll_response = await _device_login_post(
+                    client,
+                    api_url,
                     "/auth/device/token",
                     json={"device_code": device_code}
                 )
@@ -459,6 +464,9 @@ async def login_flow(api_url: str | None = None, auto_open: bool = True) -> bool
             print("\nDevice code expired. Please try again.", file=sys.stderr)
             return False
 
+    except BifrostUnavailableError:
+        print(file=sys.stderr)
+        raise
     except Exception as e:
         print(f"\nLogin failed: {e}", file=sys.stderr)
         return False
@@ -987,6 +995,12 @@ def handle_login(args: list[str]) -> int:
     auto_open = True
     email: str | None = None
     password: str | None = None
+    oidc = False
+    subject_token_file: str | None = None
+    subject_token_type: str | None = None
+    managed_identity = False
+    managed_identity_client_id: str | None = None
+    workload_audience: str | None = None
 
     i = 0
     while i < len(args):
@@ -1013,6 +1027,36 @@ def handle_login(args: list[str]) -> int:
                 return 1
             password = args[i + 1]
             i += 2
+        elif arg == "--oidc":
+            oidc = True
+            i += 1
+        elif arg == "--subject-token-file":
+            if i + 1 >= len(args):
+                print("Error: --subject-token-file requires a value", file=sys.stderr)
+                return 1
+            subject_token_file = args[i + 1]
+            i += 2
+        elif arg == "--subject-token-type":
+            if i + 1 >= len(args):
+                print("Error: --subject-token-type requires a value", file=sys.stderr)
+                return 1
+            subject_token_type = args[i + 1]
+            i += 2
+        elif arg == "--managed-identity":
+            managed_identity = True
+            i += 1
+        elif arg == "--managed-identity-client-id":
+            if i + 1 >= len(args):
+                print("Error: --managed-identity-client-id requires a value", file=sys.stderr)
+                return 1
+            managed_identity_client_id = args[i + 1]
+            i += 2
+        elif arg == "--audience":
+            if i + 1 >= len(args):
+                print("Error: --audience requires a value", file=sys.stderr)
+                return 1
+            workload_audience = args[i + 1]
+            i += 2
         elif arg in ("--help", "-h"):
             print("""
 Usage: bifrost login [options]
@@ -1034,6 +1078,12 @@ Options:
   --no-browser, -n      Don't automatically open browser (browser mode only)
   --email EMAIL         Email for ephemeral password-grant login
   --password PASSWORD   Password for ephemeral password-grant login
+  --oidc                Obtain a GitHub Actions ID token and exchange it
+  --subject-token-file FILE  Exchange an external assertion (use - for stdin)
+  --subject-token-type TYPE  id_token or access_token (required with --subject-token-file)
+  --managed-identity    Obtain an Azure managed-identity access token and exchange it
+  --managed-identity-client-id ID  Select a user-assigned Azure identity
+  --audience AUDIENCE   GitHub/Azure assertion audience/resource (not the configured token aud claim)
   --help, -h            Show this help message
 
 Examples:
@@ -1051,6 +1101,70 @@ Examples:
     if (email is None) != (password is None):
         print("Error: --email and --password must be used together", file=sys.stderr)
         return 1
+
+    # Acquisition-only options must never silently fall through into an
+    # interactive human login. They are deliberately narrow because the
+    # audience/resource is not an authorization target in Bifrost.
+    if subject_token_file is None and subject_token_type is not None:
+        print("Error: --subject-token-type requires --subject-token-file", file=sys.stderr)
+        return 1
+    if subject_token_file is not None and subject_token_type is None:
+        print("Error: --subject-token-file requires --subject-token-type", file=sys.stderr)
+        return 1
+    if managed_identity_client_id is not None and not managed_identity:
+        print("Error: --managed-identity-client-id requires --managed-identity", file=sys.stderr)
+        return 1
+    if workload_audience is not None and not (oidc or managed_identity):
+        print("Error: --audience requires --oidc or --managed-identity", file=sys.stderr)
+        return 1
+    if subject_token_type is not None and (oidc or managed_identity):
+        print("Error: --subject-token-type is only valid with --subject-token-file", file=sys.stderr)
+        return 1
+
+    workload_modes = sum(bool(value) for value in (oidc, subject_token_file, managed_identity))
+    if workload_modes > 1 or (workload_modes and (email is not None or password is not None)):
+        print("Error: select exactly one login mode", file=sys.stderr)
+        return 1
+    if workload_modes:
+        if not api_url:
+            api_url = credentials.resolve_environment_url()
+        if not api_url:
+            print("Error: workload login requires --url or BIFROST_API_URL", file=sys.stderr)
+            return 1
+        try:
+            from bifrost.workload_login import (
+                ACCESS_TOKEN_TYPE,
+                ID_TOKEN_TYPE,
+                exchange_subject_token,
+                fetch_azure_managed_identity_token,
+                fetch_github_oidc_token,
+            )
+
+            audience = workload_audience or api_url.rstrip("/")
+            if oidc:
+                assertion, assertion_type = asyncio.run(fetch_github_oidc_token(audience)), ID_TOKEN_TYPE
+            elif managed_identity:
+                assertion, assertion_type = asyncio.run(fetch_azure_managed_identity_token(audience, managed_identity_client_id)), ACCESS_TOKEN_TYPE
+            else:
+                assert subject_token_file is not None
+                assertion = sys.stdin.read() if subject_token_file == "-" else pathlib.Path(subject_token_file).read_text(encoding="utf-8")
+                assertion = assertion.strip()
+                aliases = {"id_token": ID_TOKEN_TYPE, "access_token": ACCESS_TOKEN_TYPE}
+                assertion_type = aliases.get(subject_token_type or "", subject_token_type or "")
+                if assertion_type not in aliases.values() or not assertion:
+                    raise ValueError("--subject-token-type must be id_token or access_token and the assertion must not be empty")
+            payload = asyncio.run(exchange_subject_token(api_url, assertion, assertion_type))
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=int(payload["expires_in"]))
+            # Workload sessions deliberately have no refresh token. Persisting
+            # an empty value keeps the existing EnvBackend requirement for a
+            # complete human tuple unchanged.
+            credentials.save_credentials(api_url, payload["access_token"], "", expires_at.isoformat())
+            _write_env_url(api_url)
+            print("Logged in with workload federation")
+            return 0
+        except Exception as exc:
+            print(f"Workload login failed: {exc}", file=sys.stderr)
+            return 1
 
     is_password_grant = email is not None and password is not None
     environment_url = credentials.resolve_environment_url()
@@ -1099,7 +1213,12 @@ Examples:
 
     # Browser device-code flow (persistent → keychain or JSON fallback).
     login_url = api_url or environment_url
-    success = asyncio.run(login_flow(api_url=login_url, auto_open=auto_open))
+    try:
+        success = asyncio.run(login_flow(api_url=login_url, auto_open=auto_open))
+    except BifrostUnavailableError as exc:
+        from bifrost.commands.base import _handle_exception
+
+        return _handle_exception(exc)
     if not success:
         return 1
 
@@ -1618,9 +1737,17 @@ def handle_git(args: list[str]) -> int:
 
     subcmd = args[0].lower()
     sub_args = args[1:]
+    if subcmd == "connections":
+        from bifrost.commands.git_connections import handle_git_connections
+
+        return handle_git_connections(sub_args)
 
     try:
         client = BifrostClient.get_instance(require_auth=True)
+    except BifrostUnavailableError as e:
+        from bifrost.commands.base import _handle_exception
+
+        return _handle_exception(e)
     except RuntimeError as e:
         print(f"Error: {e}", file=sys.stderr)
         return EXIT_ERROR
@@ -1762,6 +1889,7 @@ Subcommands:
   commit -m "message"            Regenerate manifest, stage, preflight, commit
   sync [--confirm-deletes]       Fetch, reconcile, publish, and import workspace changes
   connect URL [options]          Preview and connect a workspace repository safely
+  connections <list|create|delete>  Manage Workspace Sync and Solution Git connections
   abort-merge                    Restore the working tree before the current merge
   push                           Deprecated alias for sync
   resolve path=strategy [...]    Resolve merge conflicts (keep_local or keep_remote)
@@ -1942,6 +2070,10 @@ Examples:
         # (refresh_tokens() uses asyncio.run() internally, which fails inside a running loop)
         try:
             client = BifrostClient.get_instance(require_auth=True)
+        except BifrostUnavailableError as e:
+            from bifrost.commands.base import _handle_exception
+
+            return _handle_exception(e)
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
@@ -2021,6 +2153,10 @@ Examples:
         # Authenticate BEFORE entering asyncio.run()
         try:
             client = BifrostClient.get_instance(require_auth=True)
+        except BifrostUnavailableError as e:
+            from bifrost.commands.base import _handle_exception
+
+            return _handle_exception(e)
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
@@ -2109,6 +2245,10 @@ Examples:
         # Authenticate
         try:
             client = BifrostClient.get_instance(require_auth=True)
+        except BifrostUnavailableError as e:
+            from bifrost.commands.base import _handle_exception
+
+            return _handle_exception(e)
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
@@ -2217,6 +2357,10 @@ Examples:
         # Authenticate
         try:
             client = BifrostClient.get_instance(require_auth=True)
+        except BifrostUnavailableError as e:
+            from bifrost.commands.base import _handle_exception
+
+            return _handle_exception(e)
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
@@ -2267,6 +2411,10 @@ async def _push_with_precheck(
     if client is None:
         try:
             client = BifrostClient.get_instance(require_auth=True)
+        except BifrostUnavailableError as e:
+            from bifrost.commands.base import _handle_exception
+
+            return _handle_exception(e)
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
@@ -3707,6 +3855,10 @@ Examples:
     # Authenticate BEFORE entering asyncio.run() so token refresh works
     try:
         client = BifrostClient.get_instance(require_auth=True)
+    except BifrostUnavailableError as e:
+        from bifrost.commands.base import _handle_exception
+
+        return _handle_exception(e)
     except RuntimeError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -3718,6 +3870,10 @@ async def _api_request(method: str, endpoint: str, body: Any | None, client: "Bi
     if client is None:
         try:
             client = BifrostClient.get_instance(require_auth=True)
+        except BifrostUnavailableError as e:
+            from bifrost.commands.base import _handle_exception
+
+            return _handle_exception(e)
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1

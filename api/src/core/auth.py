@@ -16,7 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from src.core.db_deps import DbSession
 from src.core.principal import UserPrincipal
 from src.core.security import decode_expired_access_token, decode_token
-from shared.auth_cookies import read_access_cookie
+from shared.auth_cookies import read_access_cookie, read_frame_asset_cookie, read_frame_socket_cookie
 from shared.browser_impersonation import (
     BrowserImpersonationError,
     IMPERSONATION_COOKIE_NAME,
@@ -30,6 +30,7 @@ from src.services.authorization.runtime_auth import (
 )
 from src.services.authorization.tokens import (
     authenticate_runtime_token, parse_runtime_claims, authenticate_human_token, parse_human_claims,
+    authenticate_workload_token, parse_workload_claims,
 )
 from shared.role_cache import get_user_roles
 
@@ -78,6 +79,10 @@ def select_http_auth_token(
     cookies. Typed runtime and embed credentials retain their own authority and
     never become impersonated browser traffic.
     """
+    if bearer_token is None:
+        frame_document, asset_token = read_frame_asset_cookie(request)
+        if frame_document or asset_token is not None:
+            return asset_token
     token = bearer_token or (
         read_access_cookie(request.cookies)
         if "access_token" in request.cookies else request.cookies.get("embed_token")
@@ -85,6 +90,9 @@ def select_http_auth_token(
     marker = request.cookies.get(IMPERSONATION_COOKIE_NAME)
     if allow_impersonation_cookie and marker:
         payload = decode_token(token, expected_type="access") if token else None
+        workload_payload = payload or (decode_expired_access_token(token) if token else None)
+        if workload_payload and parse_workload_claims(workload_payload) is not None:
+            return token
         if payload and (is_runtime_credential_payload(payload) or payload.get("embed")):
             return token
         return marker
@@ -216,6 +224,10 @@ async def _get_current_user_optional(
         return await _authenticate_runtime_payload(request, token, payload, db)
 
     if "ver" in payload:
+        workload_claims = parse_workload_claims(payload)
+        if workload_claims is not None:
+            result = await authenticate_workload_token(db, workload_claims)
+            return result.principal
         claims = parse_human_claims(payload)
         if claims is None:
             return None
@@ -366,6 +378,7 @@ async def get_original_human_user(
     )
     if user is not None and not (
         user.embed or user.runtime_authority is not None or user.impersonation_session_id is not None
+        or user.workload_credential_id is not None
     ):
         return user
 
@@ -670,6 +683,8 @@ async def get_current_user_from_db(
 
 def select_websocket_auth_token(websocket) -> str | None:
     """Select the original handshake credential with HTTP-equivalent precedence."""
+    if websocket.query_params.get("frame") is not None:
+        return read_frame_socket_cookie(websocket)
     explicit_token = None
 
     # Try Authorization header (some WebSocket clients support this)
@@ -690,6 +705,9 @@ def select_websocket_auth_token(websocket) -> str | None:
     marker = websocket.cookies.get(IMPERSONATION_COOKIE_NAME)
     if marker:
         selected_payload = decode_token(token, expected_type="access") if token else None
+        workload_payload = selected_payload or (decode_expired_access_token(token) if token else None)
+        if workload_payload and parse_workload_claims(workload_payload) is not None:
+            return token
         if not (
             selected_payload
             and (is_runtime_credential_payload(selected_payload) or selected_payload.get("embed"))
@@ -729,6 +747,11 @@ async def get_current_user_ws(websocket) -> UserPrincipal | None:
         return None
 
     if "ver" in payload:
+        workload_claims = parse_workload_claims(payload)
+        if workload_claims is not None:
+            from src.core.database import get_db_context
+            async with get_db_context() as db:
+                return (await authenticate_workload_token(db, workload_claims)).principal
         claims = parse_human_claims(payload)
         if claims is None:
             return None

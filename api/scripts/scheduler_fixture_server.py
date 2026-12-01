@@ -113,6 +113,16 @@ def prepare_solution_repository() -> None:
 
 
 def _chat_content(request: dict[str, object]) -> str:
+    if request.get("model") == "fixture-knowledge-vision":
+        messages = request.get("messages")
+        if isinstance(messages, list):
+            for message in messages:
+                content = message.get("content")
+                if isinstance(content, list) and any(
+                    part.get("type") == "image_url" for part in content
+                ):
+                    return "Fixture screenshot shows BitLocker recovery key escrow."
+        return "Missing fixture screenshot."
     if request.get("model") == "fixture-summary":
         return json.dumps(
             {
@@ -277,6 +287,20 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length)
+
+        if self.path == "/providers/cohere/v2/embed":
+            request = json.loads(body or b"{}")
+            input_type = request.get("input_type")
+            expected = {"Find my fixture": "search_query", "Thin runner reindex fixture": "search_document"}
+            if input_type not in {"search_document", "search_query"} or any(
+                expected.get(value, input_type) != input_type for value in request["texts"]
+            ):
+                self._json(400, {"error": "missing embedding purpose"})
+                return
+            self._json(200, {
+                "embeddings": {"float": [[1.0] + [0.0] * 2047 for _ in request["texts"]]}
+            })
+            return
 
         if self.path == "/v1/embeddings":
             request = json.loads(body or b"{}")

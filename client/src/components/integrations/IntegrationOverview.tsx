@@ -99,6 +99,7 @@ interface IntegrationData {
 	config_defaults?: Record<string, unknown> | null;
 	default_entity_id?: string | null;
 	entity_id_name?: string | null;
+	authentication_method?: "config" | "oauth";
 }
 
 export interface IntegrationOverviewProps {
@@ -140,6 +141,9 @@ function oauthStatus({
 >): { label: string; tone: OAuthTone; detail?: string } {
 	if (!integration.has_oauth_config) {
 		return { label: "Not Set Up", tone: "outline" };
+	}
+	if (oauthConfig?.oauth_flow_type === "workload_identity") {
+		return { label: "SDK Managed", tone: "outline" };
 	}
 	if (isOAuthExpired) {
 		return {
@@ -218,6 +222,7 @@ function OAuthPrimaryAction({
 	isRefreshPending,
 }: IntegrationOverviewProps) {
 	if (!integration.has_oauth_config || !oauthConfig) return null;
+	if (oauthConfig.oauth_flow_type === "workload_identity") return null;
 	if (canUseAuthCodeFlow) {
 		return (
 			<Button
@@ -271,6 +276,76 @@ function OAuthPrimaryAction({
 export function IntegrationStatusChips(props: IntegrationOverviewProps) {
 	const {
 		integration,
+		canManageDefinitions,
+		onOpenDefaultsDialog,
+	} = props;
+	const schema = integration.config_schema ?? [];
+	const requiredConfiguration = schema.filter((field) => field.required);
+	const hasCompleteConfiguration = requiredConfiguration.every((field) => {
+		const value = integration.config_defaults?.[field.key];
+		return value !== null && value !== undefined && value !== "";
+	});
+
+	if (integration.authentication_method === "config") {
+		const label = hasCompleteConfiguration
+			? "Configured"
+			: "Needs Configuration";
+		return (
+			<div className="flex min-w-0 flex-wrap items-center gap-2">
+				<Popover>
+					<PopoverTrigger asChild>
+						<Button
+							variant="outline"
+							size="icon-sm"
+							className="size-8"
+							aria-label={`Configuration: ${label}`}
+							title={`Default values: ${hasCompleteConfiguration ? "configured" : "required values missing"}`}
+						>
+							{hasCompleteConfiguration ? (
+								<CheckCircle2 className="size-4 text-success" />
+							) : (
+								<AlertTriangle className="size-4 text-warning" />
+							)}
+						</Button>
+					</PopoverTrigger>
+					<PopoverContent align="start" className="w-80 space-y-3">
+						<div>
+							<h2 className="text-sm font-medium">Default Configuration</h2>
+							<p className="text-xs text-muted-foreground">
+								{hasCompleteConfiguration
+									? "Required default values are configured for this instance. Test the connection to verify the credentials."
+									: "Some required default values are missing. An organization may still be configured through its overrides."}
+							</p>
+						</div>
+						{canManageDefinitions && (
+							<div className="border-t border-border/60 pt-3">
+								<Button
+									variant="outline"
+									size="sm"
+									className="min-h-11 sm:min-h-8"
+									onClick={onOpenDefaultsDialog}
+								>
+									<Pencil className="size-3" />
+									Configure
+								</Button>
+							</div>
+						)}
+					</PopoverContent>
+				</Popover>
+			</div>
+		);
+	}
+
+	return (
+		<div className="flex min-w-0 flex-wrap items-center gap-2">
+			<DefaultsStatusChip {...props} />
+		</div>
+	);
+}
+
+function DefaultsStatusChip(props: IntegrationOverviewProps) {
+	const {
+		integration,
 		oauthConfig,
 		isOAuthConnected,
 		isRefreshPending,
@@ -293,9 +368,8 @@ export function IntegrationStatusChips(props: IntegrationOverviewProps) {
 		isOAuthConnected && oauthConfig?.expires_at && status.tone === "success"
 			? ` · expires ${formatDateTime(oauthConfig.expires_at)}`
 			: "";
-
 	return (
-		<div className="flex min-w-0 flex-wrap items-center gap-2">
+		<>
 			<Popover>
 				<PopoverTrigger asChild>
 					<Button
@@ -333,7 +407,8 @@ export function IntegrationStatusChips(props: IntegrationOverviewProps) {
 						<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
 							<dt className="text-muted-foreground">Flow</dt>
 							<dd>{flowLabel(oauthConfig.oauth_flow_type)}</dd>
-							{oauthConfig.expires_at && (
+							{oauthConfig.oauth_flow_type !== "workload_identity" &&
+								oauthConfig.expires_at && (
 								<>
 									<dt className="text-muted-foreground">
 										{status.label === "Expired"
@@ -371,7 +446,8 @@ export function IntegrationStatusChips(props: IntegrationOverviewProps) {
 							) : (
 								<>
 									<OAuthPrimaryAction {...props} />
-									{isOAuthConnected &&
+									{oauthConfig?.oauth_flow_type !== "workload_identity" &&
+										isOAuthConnected &&
 										oauthConfig?.expires_at && (
 											<Button
 												variant="outline"
@@ -496,12 +572,13 @@ export function IntegrationStatusChips(props: IntegrationOverviewProps) {
 					)}
 				</PopoverContent>
 			</Popover>
-		</div>
+		</>
 	);
 }
 
 /** Shown only when the default connection is broken and needs action. */
 export function IntegrationOAuthAlert(props: IntegrationOverviewProps) {
+	if (props.integration.authentication_method === "config") return null;
 	const status = oauthStatus(props);
 	if (status.tone !== "destructive") return null;
 	return (

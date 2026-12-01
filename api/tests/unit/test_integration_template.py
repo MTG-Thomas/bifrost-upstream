@@ -17,6 +17,7 @@ class _Prov:
     redirect_uri = None
     client_id = "SECRET-CLIENT"
     encrypted_client_secret = b"SECRET"
+    provider_metadata = {"tenant_id": "environment-tenant"}
 
 
 class _Schema:
@@ -51,6 +52,8 @@ def test_template_carries_safe_fields_and_scrubs_secrets():
     assert "SECRET-CLIENT" not in blob and "SECRET" not in blob
     assert "client_id" not in t["oauth"]
     assert "client_secret" not in t["oauth"]
+    assert "tenant_id" not in t["oauth"]
+    assert "environment-tenant" not in blob
 
 
 def test_template_no_oauth_when_provider_absent():
@@ -79,3 +82,12 @@ def test_template_carries_static_choices_without_connection_credentials():
     assert template["config_schema"][0]["options"] == ["us", "eu", "apac"]
     assert template["config_schema"][0]["option_labels"] == {"us": "United States", "eu": "Europe"}
     assert "client_id" not in template["oauth"]
+
+
+def test_template_preserves_workflow_shortcuts():
+    from uuid import uuid4
+
+    class LinkedIntegration(_Integration):
+        workflow_links = [{"workflow_id": str(uuid4()), "label": "Sync Now", "pinned": True}]
+
+    assert build_integration_template(LinkedIntegration())["workflow_links"] == LinkedIntegration.workflow_links

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 # ==================== TYPE DEFINITIONS ====================
 
 ConfigItemType = Literal["string", "int", "bool", "json", "secret"]
+IntegrationAuthenticationMethod = Literal["config", "oauth"]
 
 
 # ==================== CONFIG SCHEMA MODELS ====================
@@ -78,11 +79,21 @@ class ConfigSchemaItem(BaseModel):
 # ==================== INTEGRATION REQUEST MODELS ====================
 
 
+class IntegrationWorkflowLink(BaseModel):
+    """An integration-owned shortcut; execution retains workflow authorization."""
+
+    workflow_id: UUID
+    label: str = Field(min_length=1, max_length=80, pattern=r".*\S.*")
+    pinned: bool = False
+
+
 class IntegrationCreate(BaseModel):
     """
     Request model for creating a new integration.
     POST /api/integrations
     """
+
+    workflow_links: list[IntegrationWorkflowLink] = Field(default_factory=list)
 
     name: str = Field(
         ...,
@@ -120,6 +131,16 @@ class IntegrationCreate(BaseModel):
         max_length=255,
         description="Default value for entity_id in URL templates (e.g., 'common' for Azure multi-tenant)",
     )
+    authentication_method: IntegrationAuthenticationMethod = Field(
+        default="config", description="How the default connection authenticates"
+    )
+
+    @model_validator(mode="after")
+    def unique_workflow_links(self):
+        ids = [link.workflow_id for link in self.workflow_links or []]
+        if len(ids) != len(set(ids)):
+            raise ValueError("A workflow can only be linked once per integration")
+        return self
 
 
 class IntegrationUpdate(BaseModel):
@@ -127,6 +148,8 @@ class IntegrationUpdate(BaseModel):
     Request model for updating an integration.
     PUT /api/integrations/{integration_id}
     """
+
+    workflow_links: list[IntegrationWorkflowLink] | None = None
 
     name: str | None = Field(
         default=None,
@@ -168,6 +191,49 @@ class IntegrationUpdate(BaseModel):
         max_length=255,
         description="Default value for entity_id in URL templates (e.g., 'common' for Azure multi-tenant)",
     )
+    authentication_method: IntegrationAuthenticationMethod | None = Field(
+        default=None, description="How the default connection authenticates"
+    )
+
+    @model_validator(mode="after")
+    def unique_workflow_links(self):
+        ids = [link.workflow_id for link in self.workflow_links or []]
+        if len(ids) != len(set(ids)):
+            raise ValueError("A workflow can only be linked once per integration")
+        return self
+
+
+class IntegrationInstanceCreate(BaseModel):
+    """Create a named connection instance under an integration definition."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    key: str = Field(..., min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
+    authentication_method: IntegrationAuthenticationMethod = "config"
+
+
+class IntegrationInstanceUpdate(BaseModel):
+    """Update mutable connection-instance metadata."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    authentication_method: IntegrationAuthenticationMethod | None = None
+
+
+class IntegrationInstanceResponse(BaseModel):
+    """Public metadata for a connection instance."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    definition_id: UUID
+    key: str
+    name: str
+    is_default: bool
+    authentication_method: IntegrationAuthenticationMethod
+    has_oauth_config: bool
+
+
+class IntegrationInstanceListResponse(BaseModel):
+    instances: list[IntegrationInstanceResponse]
 
 
 class IntegrationMappingCreate(BaseModel):
@@ -312,6 +378,11 @@ class IntegrationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID = Field(..., description="Integration ID")
+    authentication_method: IntegrationAuthenticationMethod = Field(
+        default="config", description="How the default connection authenticates"
+    )
+    workflow_links: list[IntegrationWorkflowLink] = Field(default_factory=list)
+
     name: str = Field(..., description="Integration name")
     description: str | None = Field(
         default=None,
@@ -344,6 +415,10 @@ class IntegrationResponse(BaseModel):
     has_oauth_config: bool = Field(
         default=False,
         description="Whether OAuth configuration is set up for this integration",
+    )
+    oauth_flow_type: str | None = Field(
+        default=None,
+        description="OAuth flow type when this integration has a provider",
     )
     logo_url: str | None = Field(
         default=None,
@@ -470,6 +545,10 @@ class OAuthConfigSummary(BaseModel):
     authorization_url: str | None = Field(default=None, description="Authorization URL")
     token_url: str = Field(..., description="Token URL")
     scopes: list[str] = Field(default_factory=list, description="OAuth scopes")
+    tenant_id: str | None = Field(
+        default=None,
+        description="Optional runtime identity tenant ID (not secret)",
+    )
 
     # Connection status
     status: str = Field(default="not_connected", description="Connection status")
@@ -494,6 +573,15 @@ class IntegrationDetailResponse(BaseModel):
 
     # Core integration fields
     id: UUID = Field(..., description="Integration ID")
+    definition_id: UUID = Field(..., description="Shared integration definition ID")
+    instance_key: str = Field(..., description="Stable connection instance key")
+    instance_name: str = Field(..., description="Connection instance display name")
+    is_default_instance: bool = Field(..., description="Whether this is the default connection")
+    authentication_method: IntegrationAuthenticationMethod = Field(
+        ..., description="How this connection instance authenticates"
+    )
+    workflow_links: list[IntegrationWorkflowLink] = Field(default_factory=list)
+
     name: str = Field(..., description="Integration name")
     description: str | None = Field(
         default=None,

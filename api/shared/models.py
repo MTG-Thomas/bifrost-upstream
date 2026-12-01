@@ -1,11 +1,22 @@
 """Small shared request and response models used outside a single API domain."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    Base64Bytes,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 SEMVER_PATTERN = (
@@ -229,6 +240,28 @@ class DeviceAuthorizeRequest(BaseModel):
     user_code: str
 
 
+class AppFrameSigninSettings(BaseModel):
+    allowed_origins: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def validate_allowed_origins(cls, value: list[str]) -> list[str]:
+        from shared.form_runtime import normalize_allowed_origins
+
+        # Use only exact HTTPS origins and a CSP-safe host spelling.
+        for origin in value:
+            if not re.fullmatch(
+                r"(?:https://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])|http://(?:localhost|127\.0\.0\.1))(?::[0-9]+)?",
+                origin,
+            ):
+                raise ValueError("Enter exact HTTPS or loopback origins, without paths or wildcards")
+        return normalize_allowed_origins(value)
+
+
+class AppFrameSigninCode(BaseModel):
+    code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", repr=False)
+
+
 class AppSdkUpgradeSettings(BaseModel):
     """Platform-wide policy for automatic App SDK upgrades."""
 
@@ -304,6 +337,46 @@ class ApplicationBundleManifest(BaseModel):
     app_model: Literal["inline_v1", "standalone_v2"] = "inline_v1"
     runtime_contract: Literal["mount-v1"] | None = None
     sdk_binding_api_major: int | None = Field(default=None, ge=1)
+
+
+WorkerInstanceForm = Literal["external", "job", "static"]
+
+
+class WorkerInstanceListQuery(BaseModel):
+    form: WorkerInstanceForm | None = None
+    limit: int = Field(default=25, ge=1, le=100)
+    before_created_at: AwareDatetime | None = None
+    before_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_cursor(self) -> WorkerInstanceListQuery:
+        if (self.before_created_at is None) != (self.before_id is None):
+            raise ValueError("A worker cursor requires both a timestamp and an ID")
+        return self
+
+
+class WorkerInstance(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    form: WorkerInstanceForm
+    state: str
+    capacity_scope: str | None
+    capacity_resource_uid: str | None
+    version: str | None
+    created_at: AwareDatetime
+    ended_at: AwareDatetime | None
+    end_reason: str | None
+
+
+class WorkerInstanceCursor(BaseModel):
+    before_created_at: AwareDatetime
+    before_id: UUID
+
+
+class WorkerInstancePage(BaseModel):
+    items: list[WorkerInstance]
+    next_cursor: WorkerInstanceCursor | None
 
 
 class WorkerCapacityProfile(BaseModel):
@@ -522,3 +595,27 @@ class WorkflowConversionApplyPayload(WorkflowConversionApplyRequest):
 
 class WorkflowConversionCutoverPayload(WorkflowConversionCutoverRequest):
     analysis_job_id: UUID
+
+
+KnowledgeImageName = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+]
+
+
+class KnowledgeImageInput(BaseModel):
+    """An image supplied alongside a matching Markdown attachment reference."""
+
+    filename: str = Field(min_length=1, max_length=200)
+    content_type: Literal["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]
+    data: Base64Bytes = Field(description="Base64-encoded original image")
+
+
+KnowledgeImageInputs = Annotated[dict[KnowledgeImageName, KnowledgeImageInput], Field(max_length=5)]
+
+
+class KnowledgeImagePublic(BaseModel):
+    """An image linked to a readable knowledge document."""
+
+    filename: str
+    description: str
+    url: str

@@ -1,0 +1,20 @@
+{
+  "key": "pr:1486",
+  "classification": "highlight",
+  "entry_ids": [
+    "e7a2af34-6d33-48a9-bd3e-3e60b1ddf9f5"
+  ],
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/gobifrost/bifrost/pull/1486",
+      "https://github.com/gobifrost/bifrost/blob/e489d5dca245de3cdb354305ea9327fe69465f61/docs/product-updates-authoring.md",
+      "https://github.com/isaacs/minimatch/security/advisories/GHSA-g3hv-75wg-m249",
+      "Jack approved the exact release-review draft wording and authorized publication after verification in the release conversation on 2026-11-28."
+    ]
+  },
+  "security_review": {
+    "status": "required",
+    "review_ref": "https://github.com/gobifrost/bifrost/pull/1486"
+  }
+}

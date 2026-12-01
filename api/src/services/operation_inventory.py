@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
 from bifrost.commands import ENTITY_GROUPS
+from bifrost.commands.git_connections import connections_group
 from bifrost.commands.solution import solution_group
 from bifrost.manifest import Manifest
 from src.models.contracts.operation_catalog import OperationSurfaceStatus
@@ -99,6 +100,22 @@ def _rest_disposition(method: str, path: str) -> dict[str, str]:
                 "owns no entity state."
             ),
         }
+    if path == "/auth/app-frame-signin/settings" and method in {"GET", "PUT"}:
+        return {
+            "status": OperationSurfaceStatus.INTENTIONALLY_UNSUPPORTED.value,
+            "reason": "Platform-admin browser embedding settings have no CLI, SDK, MCP, or manifest operation.",
+        }
+    if (method, path) in {
+        ("POST", "/auth/app-frame-signin/code"),
+        ("POST", "/auth/app-frame-signin/exchange"),
+        ("POST", "/auth/app-frame-signin/refresh"),
+        ("POST", "/auth/app-frame-signin/logout"),
+        ("GET", "/embed/apps/frame-signin/frame-policy"),
+    }:
+        return {
+            "status": OperationSurfaceStatus.TRANSPORT_ONLY.value,
+            "reason": "Applies browser framing policy or manages the browser's frame session; owns no entity state.",
+        }
     if path.startswith("/api/scim/v2/{identity_provider_id}/"):
         return {
             "status": OperationSurfaceStatus.TRANSPORT_ONLY.value,
@@ -183,12 +200,13 @@ def collect_cli_surface() -> list[dict[str, Any]]:
         for path in _click_leaf_paths(group, (group_name,))
     ]
     solution_paths = _click_leaf_paths(solution_group, ("solution",))
+    connection_paths = _click_leaf_paths(connections_group, ("git", "connections"))
     rows = [
         {
             "path": list(path),
             "kind": "lifecycle" if path in _CLI_LIFECYCLE_PATHS else "operation",
         }
-        for path in (*_CLI_LIFECYCLE_PATHS, *entity_paths, *solution_paths)
+        for path in (*_CLI_LIFECYCLE_PATHS, *entity_paths, *solution_paths, *connection_paths)
     ]
     unique = {tuple(row["path"]): row for row in rows}
     return [unique[path] for path in sorted(unique)]
