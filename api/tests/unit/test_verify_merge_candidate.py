@@ -48,9 +48,7 @@ def test_rejects_failed_or_missing_gate_jobs() -> None:
     conclusions["Critical Browser Smoke"] = "failure"
     del conclusions["E2E Tests (shard 2/3)"]
 
-    violations = verify_merge_candidate(
-        "gobifrost/bifrost", SHA, _fetcher(conclusions)
-    )
+    violations = verify_merge_candidate("gobifrost/bifrost", SHA, _fetcher(conclusions))
 
     assert any("Critical Browser Smoke" in violation for violation in violations)
     assert any("E2E Tests (shard 2/3)" in violation for violation in violations)
@@ -75,11 +73,82 @@ def test_rejects_ambiguous_duplicate_required_context() -> None:
     def with_duplicate(url: str) -> dict[str, Any]:
         payload = fetch(url)
         if "jobs?" in url:
-            payload["jobs"].append(
-                {"name": "E2E Tests", "conclusion": "skipped"}
-            )
+            payload["jobs"].append({"name": "E2E Tests", "conclusion": "skipped"})
         return payload
 
     violations = verify_merge_candidate("gobifrost/bifrost", SHA, with_duplicate)
 
-    assert any("E2E Tests" in violation and "twice" not in violation for violation in violations)
+    assert any(
+        "E2E Tests" in violation and "twice" not in violation
+        for violation in violations
+    )
+
+
+def test_skip_flag_exits_zero_and_reports_skip_when_no_merge_group_run(
+    monkeypatch, tmp_path
+) -> None:
+    from scripts import verify_merge_candidate as module
+
+    monkeypatch.setattr(module, "merge_group_candidates", lambda *a, **k: [])
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    exit_code = module.main(
+        [
+            "--repository",
+            "MTG-Thomas/bifrost-upstream",
+            "--sha",
+            SHA,
+            "--skip-when-no-merge-group",
+        ]
+    )
+
+    assert exit_code == 0
+    assert "skip=true" in output.read_text(encoding="utf-8")
+
+
+def test_missing_merge_group_run_still_fails_without_the_skip_flag(
+    monkeypatch, capsys
+) -> None:
+    from scripts import verify_merge_candidate as module
+
+    monkeypatch.setattr(module, "merge_group_candidates", lambda *a, **k: [])
+
+    exit_code = module.main(
+        ["--repository", "MTG-Thomas/bifrost-upstream", "--sha", SHA]
+    )
+
+    assert exit_code == 1
+    assert "merge_group run" in capsys.readouterr().err
+
+
+def test_skip_flag_still_enforces_gate_jobs_when_a_candidate_exists(
+    monkeypatch, tmp_path
+) -> None:
+    from scripts import verify_merge_candidate as module
+
+    conclusions = {name: "success" for name in REQUIRED_JOBS}
+    conclusions["Critical Browser Smoke"] = "failure"
+    monkeypatch.setattr(
+        module,
+        "merge_group_candidates",
+        lambda *a, **k: [{"jobs_url": "https://api.github.com/runs/1/jobs"}],
+    )
+    monkeypatch.setattr(module, "_github_json", _fetcher(conclusions))
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    exit_code = module.main(
+        [
+            "--repository",
+            "MTG-Thomas/bifrost-upstream",
+            "--sha",
+            SHA,
+            "--skip-when-no-merge-group",
+        ]
+    )
+
+    assert exit_code == 1
+    assert "skip=true" not in output.read_text(encoding="utf-8")

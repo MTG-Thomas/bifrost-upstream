@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Fail closed unless an exact SHA passed Bifrost's merge-candidate gate."""
+"""Fail closed unless an exact SHA passed Bifrost's merge-candidate gate.
+
+Upstream merges through a queue, so main only ever receives a commit whose exact
+candidate was built and gated by a ``merge_group`` run. This fork merges directly
+to ``main``, which produces no such run and no ``candidate-<sha>`` images, so
+promotion has nothing to promote. ``--skip-when-no-merge-group`` turns that case
+into an explicit skip; every other invariant still fails closed.
+"""
 
 from __future__ import annotations
 
@@ -51,12 +58,12 @@ def _github_json(url: str) -> dict[str, Any]:
     return payload
 
 
-def verify_merge_candidate(
+def merge_group_candidates(
     repository: str,
     sha: str,
     fetch_json: Callable[[str], dict[str, Any]],
-) -> list[str]:
-    """Return invariant violations for the merge-group run at ``sha``."""
+) -> list[dict[str, Any]]:
+    """Return the CI ``merge_group`` runs recorded for ``sha``."""
     query = urlencode(
         {
             "event": "merge_group",
@@ -69,20 +76,20 @@ def verify_merge_candidate(
         f"{quote(repository, safe='/')}/actions/runs?{query}"
     )
     runs = fetch_json(runs_url).get("workflow_runs", [])
-    candidates = [
+    return [
         run
         for run in runs
         if run.get("head_sha") == sha
         and run.get("event") == "merge_group"
         and run.get("path") == CI_WORKFLOW_PATH
     ]
-    if len(candidates) != 1:
-        return [
-            f"expected exactly one {CI_WORKFLOW_PATH} merge_group run for {sha}, "
-            f"found {len(candidates)}"
-        ]
 
-    run = candidates[0]
+
+def verify_candidate_run(
+    run: dict[str, Any],
+    fetch_json: Callable[[str], dict[str, Any]],
+) -> list[str]:
+    """Return invariant violations for one exact-candidate run."""
     jobs_url = run.get("jobs_url")
     if not isinstance(jobs_url, str):
         return ["merge-group run did not provide a jobs URL"]
@@ -106,13 +113,55 @@ def verify_merge_candidate(
     return violations
 
 
+def verify_merge_candidate(
+    repository: str,
+    sha: str,
+    fetch_json: Callable[[str], dict[str, Any]],
+) -> list[str]:
+    """Return invariant violations for the merge-group run at ``sha``."""
+    candidates = merge_group_candidates(repository, sha, fetch_json)
+    if len(candidates) != 1:
+        return [
+            f"expected exactly one {CI_WORKFLOW_PATH} merge_group run for {sha}, "
+            f"found {len(candidates)}"
+        ]
+    return verify_candidate_run(candidates[0], fetch_json)
+
+
+def _record_skip() -> None:
+    """Expose the skip to the workflow when running under GitHub Actions."""
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if not output_path:
+        return
+    with open(output_path, "a", encoding="utf-8") as handle:
+        handle.write("skip=true\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Verify the exact SHA passed every merge-candidate gate job."
     )
     parser.add_argument("--repository", required=True, help="GitHub owner/repository")
     parser.add_argument("--sha", required=True, help="Exact candidate commit SHA")
+    parser.add_argument(
+        "--skip-when-no-merge-group",
+        action="store_true",
+        help=(
+            "Exit 0 without promoting when no merge_group run exists at this SHA, "
+            "which is always the case for a fork that merges directly to main."
+        ),
+    )
     args = parser.parse_args(argv)
+
+    if args.skip_when_no_merge_group:
+        candidates = merge_group_candidates(args.repository, args.sha, _github_json)
+        if not candidates:
+            print(
+                f"No merge_group candidate for {args.sha}; skipping dev-image "
+                "promotion. Direct merges to main do not build candidate images."
+            )
+            _record_skip()
+            return 0
 
     violations = verify_merge_candidate(
         args.repository,
