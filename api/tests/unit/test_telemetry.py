@@ -271,6 +271,43 @@ def test_run_span_carries_contract_attributes():
     assert "bifrost.run.id" not in span.attributes
 
 
+def test_dispatch_duration_uses_second_scale_buckets(monkeypatch):
+    """A 0.2 s dispatch lands in (0.1, 0.25], not the SDK default's (0, 5]."""
+    from types import SimpleNamespace
+
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
+    monkeypatch.setattr(telemetry.metrics, "get_meter", provider.get_meter)
+    for name in ("_meter", "_run_started", "_run_duration", "_run_failed"):
+        monkeypatch.setattr(telemetry, name, None)
+    clock = iter((10.0, 10.2))
+    monkeypatch.setattr(
+        telemetry, "time", SimpleNamespace(monotonic=lambda: next(clock))
+    )
+
+    try:
+        with run_span(handler="workflow.execute", run_id="exec-1", message={}):
+            pass
+        metrics_data = reader.get_metrics_data()
+    finally:
+        provider.shutdown()
+
+    (histogram,) = [
+        metric
+        for resource in metrics_data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == "bifrost.dispatch.duration"
+    ]
+    (point,) = histogram.data.data_points
+    assert tuple(point.explicit_bounds) == telemetry.DISPATCH_DURATION_BUCKETS_S
+    upper = telemetry.DISPATCH_DURATION_BUCKETS_S.index(0.25)
+    assert point.bucket_counts[upper] == 1 and sum(point.bucket_counts) == 1
+
+
 def test_health_exclusions_match_the_url_the_instrumentor_builds():
     """ASGI matches excluded_urls against scheme://host/path, not the path."""
     import re
@@ -355,3 +392,43 @@ async def test_request_span_reset_preserves_http_suppression(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"span_is_valid": False}
     assert [span.name for span in exporter.get_finished_spans()] == ["leaked"]
+
+
+def test_http_server_duration_buckets_reach_past_ten_seconds():
+    """The instrumented route's histogram uses the extended boundaries."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(
+        metric_readers=[reader],
+        views=telemetry.metric_views(),
+        shutdown_on_exit=False,
+    )
+    app = FastAPI()
+
+    @app.get("/ping")
+    def ping() -> dict[str, bool]:
+        return {"ok": True}
+
+    FastAPIInstrumentor.instrument_app(app, meter_provider=provider)
+    try:
+        assert TestClient(app).get("/ping").status_code == 200
+        metrics_data = reader.get_metrics_data()
+    finally:
+        FastAPIInstrumentor.uninstrument_app(app)
+        provider.shutdown()
+
+    (histogram,) = [
+        metric
+        for resource in metrics_data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == "http.server.duration"
+    ]
+    (point,) = histogram.data.data_points
+    assert tuple(point.explicit_bounds) == telemetry.HTTP_SERVER_DURATION_BUCKETS_MS
+    assert point.explicit_bounds[-1] > 10_000

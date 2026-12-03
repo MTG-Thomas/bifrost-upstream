@@ -164,6 +164,33 @@ def _scrub_status(status: Any) -> Any:
     return status
 
 
+# The HTTP instrumentation's advisory boundaries for ``http.server.duration``
+# stop at 10 000 ms, so every slower request lands in the overflow bucket and
+# percentiles cannot read above 10 s. Keep those boundaries and extend them to
+# five minutes.
+HTTP_SERVER_DURATION_BUCKETS_MS = (
+    0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 250.0, 500.0, 750.0, 1000.0,
+    2500.0, 5000.0, 7500.0, 10000.0, 30000.0, 60000.0, 120000.0, 300000.0,
+)
+
+
+def metric_views() -> list[Any]:
+    """Views applied to every metric reader."""
+    from opentelemetry.sdk.metrics.view import (
+        ExplicitBucketHistogramAggregation,
+        View,
+    )
+
+    return [
+        View(
+            instrument_name="http.server.duration",
+            aggregation=ExplicitBucketHistogramAggregation(
+                boundaries=HTTP_SERVER_DURATION_BUCKETS_MS
+            ),
+        )
+    ]
+
+
 def init_telemetry(role: str = "api") -> bool:
     """Initialize providers, exporters, and instrumentors. Idempotent.
 
@@ -202,6 +229,7 @@ def init_telemetry(role: str = "api") -> bool:
             MeterProvider(
                 resource=resource,
                 metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter())],
+                views=metric_views(),
             )
         )
         _instrument_libraries()
@@ -631,6 +659,17 @@ _run_duration = None
 _run_failed = None
 
 
+# The SDK's default histogram boundaries (0, 5, 10, 25, ... 10000) are sized
+# for milliseconds; against a seconds histogram nearly every dispatch lands
+# in (0, 5], so percentiles are meaningless. Workflow hand-offs take well under
+# a second; agent runs are recorded through completion, so the upper buckets
+# reach past the default 1800 s agent run timeout.
+DISPATCH_DURATION_BUCKETS_S = (
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
+    120.0, 300.0, 600.0, 1800.0, 3600.0,
+)
+
+
 def _instruments() -> tuple[Any, Any, Any]:
     """Lazily bound OTel instruments (no-ops until a provider exists)."""
     global _meter, _run_started, _run_duration, _run_failed
@@ -643,6 +682,7 @@ def _instruments() -> tuple[Any, Any, Any]:
             "bifrost.dispatch.duration",
             unit="s",
             description="Claim to hand-off/return seconds by handler and status",
+            explicit_bucket_boundaries_advisory=DISPATCH_DURATION_BUCKETS_S,
         )
         _run_failed = _meter.create_counter(
             "bifrost.dispatch.failed",

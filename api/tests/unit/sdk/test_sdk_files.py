@@ -28,7 +28,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from shared.file_access import FileCaller, FileServiceError
+from shared.file_access import FileCaller, FileServiceError, content_version
 from shared.file_paths import resolve_s3_key
 from shared.sdk_files import (
     sdk_delete_file,
@@ -337,6 +337,11 @@ async def test_list_primary_enumerated_fallback_gated_by_directory_policy(
     monkeypatch.setattr(
         "shared.file_access.authorize_file_policy", AsyncMock(side_effect=_authorize)
     )
+    # The stubbed authorization reads no metadata, so skip loading it.
+    monkeypatch.setattr(
+        "src.services.file_policy_service.FilePolicyService.prefetch_metadata",
+        AsyncMock(),
+    )
     files = await sdk_list_files(
         _caller(), directory="", location="reports", scope=None
     )
@@ -456,6 +461,8 @@ async def test_http_read_adapter_encodes_and_maps_errors(monkeypatch) -> None:
     )
     assert response.content == "hi"
     assert response.binary is False
+    # The version is the one files.stat reports for these exact bytes.
+    assert response.version == content_version(b"hi")
 
     monkeypatch.setattr(
         "shared.sdk_files.sdk_read_file",
@@ -468,6 +475,7 @@ async def test_http_read_adapter_encodes_and_maps_errors(monkeypatch) -> None:
         MagicMock(),
     )
     assert response.content == base64.b64encode(b"\xff\x00").decode()
+    assert response.version == content_version(b"\xff\x00")
     assert response.binary is True
 
     async def _denied(*args, **kwargs):
