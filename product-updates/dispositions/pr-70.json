@@ -1,0 +1,1 @@
+{"classification":"omit","entry_ids":[],"key":"pr:70","reason":"Fork-side removal of an unused, unsigned desktop Electron shell and its packaging workflow; no customer-facing change.","review":{"evidence":["https://github.com/MTG-Thomas/bifrost-upstream/pull/70"],"status":"approved"}}

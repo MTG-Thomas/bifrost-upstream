@@ -14,7 +14,7 @@ fork's `main` current with `gobifrost/bifrost:main`.
   `issues: write`). No PAT, GitHub App, or repository secret is involved.
 - **History:** when the fork has no local commits the branch fast-forwards.
   Otherwise upstream `main` is merged in, preserving this fork's own commits
-  (desktop packaging, floorplan, and other fork-only work). Fork-only files are
+  (floorplan and other fork-only work). Fork-only files are
   never overwritten by the merge.
 - **Workflow side effects:** events created with `GITHUB_TOKEN` do not start new
   workflow runs, so the inherited upstream main-push workflows (image promotion,
