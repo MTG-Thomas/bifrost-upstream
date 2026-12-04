@@ -683,11 +683,14 @@ async def _require_assignment_target(
     from src.services.user_role_assignments import RoleAssignmentError, check_role_change
 
     # Lock the user before any guard locks a role, the order identity
-    # provisioning uses, so the two can't deadlock.
+    # provisioning uses, so the two can't deadlock. FOR NO KEY UPDATE still
+    # serializes role changes but does not conflict with the FOR KEY SHARE
+    # taken by audit_logs.user_id foreign-key checks, so an audit row from a
+    # concurrent request cannot be silently swallowed by a savepoint failure.
     user = await session.scalar(
         select(UserORM)
         .where(UserORM.id == user_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     if user is None:

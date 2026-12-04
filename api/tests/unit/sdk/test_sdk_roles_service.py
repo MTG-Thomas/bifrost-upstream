@@ -876,6 +876,54 @@ async def test_assign_users_denied_user_does_not_evict():
     assert events == []
 
 
+async def test_assignment_target_lock_allows_audit_foreign_key_share():
+    """Target locks must be FOR NO KEY UPDATE, not FOR UPDATE.
+
+    A plain FOR UPDATE conflicts with the FOR KEY SHARE an audit insert takes
+    on its actor row, so concurrent role requests can silently lose an audit
+    event when the savepoint is aborted.
+    """
+    from sqlalchemy.dialects import postgresql
+
+    from shared import sdk_roles
+
+    session = AsyncMock()
+    session.scalar = AsyncMock(
+        return_value=SimpleNamespace(organization_id=uuid4())
+    )
+    patches = [
+        patch(
+            "src.services.authorization.enforce.require_operation",
+            new=lambda *args, **kwargs: None,
+        ),
+        patch(
+            "src.services.authorization.enforce.held_permissions_by_user",
+            new=AsyncMock(return_value={}),
+        ),
+        patch(
+            "src.services.authorization.enforce.require_unprotected",
+            new=lambda *args, **kwargs: None,
+        ),
+        patch(
+            "src.services.authorization.privilege.is_privileged_principal",
+            new=lambda held: False,
+        ),
+        patch(
+            "src.services.user_role_assignments.check_role_change",
+            new=lambda *args, **kwargs: None,
+        ),
+    ]
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles._require_assignment_target(
+            session, admin_caller(), "roles.users.assign", object(), uuid4()
+        )
+
+    statement = session.scalar.await_args.args[0]
+    assert "FOR NO KEY UPDATE" in str(statement.compile(dialect=postgresql.dialect()))
+
+
 async def test_remove_users_locks_in_stable_uuid_order():
     """Bulk unassignment must take user locks in the same order as assignment."""
     from shared import sdk_roles
