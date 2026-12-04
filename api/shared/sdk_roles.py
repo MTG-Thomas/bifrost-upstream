@@ -865,14 +865,17 @@ async def remove_users_from_role(
     from src.services.authorization.enforce import operation_reach
 
     operation_reach(caller, operation)
-    holders = list(
-        (
-            await session.execute(
-                select(UserRoleORM.user_id).where(
-                    UserRoleORM.role_id == role_id, UserRoleORM.user_id.in_(user_ids)
+    holders = sorted(
+        set(
+            (
+                await session.execute(
+                    select(UserRoleORM.user_id).where(
+                        UserRoleORM.role_id == role_id, UserRoleORM.user_id.in_(user_ids)
+                    )
                 )
-            )
-        ).scalars()
+            ).scalars()
+        ),
+        key=str,
     )
     if not holders:
         return []

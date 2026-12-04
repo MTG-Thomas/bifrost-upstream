@@ -874,3 +874,51 @@ async def test_assign_users_denied_user_does_not_evict():
 
     assert exc_info.value.status_code == 403
     assert events == []
+
+
+async def test_remove_users_locks_in_stable_uuid_order():
+    """Bulk unassignment must take user locks in the same order as assignment."""
+    from shared import sdk_roles
+
+    first, second = uuid4(), uuid4()
+    ordered = sorted([first, second], key=str)
+    session = AsyncMock()
+    session.execute = AsyncMock(
+        return_value=SimpleNamespace(scalars=lambda: iter(list(reversed(ordered))))
+    )
+    target = AsyncMock(return_value=object())
+
+    async def invalidate_role_users(org_id, role_id, user_ids=None):
+        return None
+
+    async def invalidate_user(user_uuid):
+        return None
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            patch(
+                "src.services.authorization.enforce.operation_reach",
+                new=lambda *args, **kwargs: None,
+            )
+        )
+        stack.enter_context(
+            patch("shared.sdk_roles._load_role_info", new=AsyncMock(return_value=object()))
+        )
+        stack.enter_context(
+            patch("shared.sdk_roles._require_assignment_target", new=target)
+        )
+        stack.enter_context(
+            patch("src.core.cache.invalidate_role_users", new=invalidate_role_users)
+        )
+        stack.enter_context(
+            patch("shared.role_cache.invalidate_user", new=invalidate_user)
+        )
+        await sdk_roles.remove_users_from_role(
+            session,
+            admin_caller(),
+            role_id=uuid4(),
+            user_ids=[first, second],
+            operation="roles.users.remove",
+        )
+
+    assert [call.args[-1] for call in target.await_args_list] == ordered
