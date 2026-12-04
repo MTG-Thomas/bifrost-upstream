@@ -260,12 +260,14 @@ class TestRoleInvalidation:
 
     @pytest.mark.asyncio
     async def test_invalidate_role_users(self, mock_redis):
-        """invalidate_role_users deletes role users key and user_forms."""
+        """invalidate_role_users deletes only the role and named users' form caches."""
+        mock_redis.scan_iter = AsyncMock()
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
-            await invalidate_role_users("org-789", "role-xyz")
+            await invalidate_role_users("org-789", "role-xyz", user_ids=["user-1", "user-2"])
 
-            # At least the role_users key
-            assert mock_redis.delete.call_count >= 1
+            # role_users key plus global + org form-list keys for each user
+            assert mock_redis.delete.call_count == 5
+            mock_redis.scan_iter.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_invalidate_role_forms(self, mock_redis):

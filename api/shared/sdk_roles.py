@@ -804,17 +804,6 @@ async def assign_users_to_role(
     await session.flush()
     logger.info(f"Assigned users to role {log_safe(role_id)}")
 
-    from src.core.cache import invalidate_role_users
-    from shared.role_cache import invalidate_user as invalidate_user_role_cache
-
-    # Invalidate cache (roles are global, no org_id needed)
-    await invalidate_role_users(None, str(role_id))
-
-    # Per-user role cache: drop entries for each newly-assigned user so the
-    # next read sees the new role membership.
-    for affected in affected_user_ids:
-        await invalidate_user_role_cache(affected)
-
     await emit_audit(
         session,
         "role.user_assigned",
@@ -822,6 +811,25 @@ async def assign_users_to_role(
         resource_id=role_id,
         details={"user_ids": user_ids},
     )
+
+    # Finish the DB transaction before touching Redis. Cache eviction is
+    # best-effort and must never hold the session open: the server drops
+    # idle-in-transaction connections, which poisons the audit SAVEPOINT.
+    await session.commit()
+
+    from src.core.cache import invalidate_role_users
+    from shared.role_cache import invalidate_user as invalidate_user_role_cache
+
+    # Invalidate cache (roles are global, no org_id needed). Evict only the
+    # affected users' form caches instead of scanning the whole keyspace.
+    await invalidate_role_users(
+        None, str(role_id), user_ids=[str(uid) for uid in affected_user_ids]
+    )
+
+    # Per-user role cache: drop entries for each newly-assigned user so the
+    # next read sees the new role membership.
+    for affected in affected_user_ids:
+        await invalidate_user_role_cache(affected)
 
 
 async def remove_users_from_role(

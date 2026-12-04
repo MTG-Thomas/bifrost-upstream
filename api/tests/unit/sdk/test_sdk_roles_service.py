@@ -678,3 +678,48 @@ class TestBuiltinRoleGuards:
                 actor_email="a@t.local",
             )
         assert exc_info.value.status_code == 409
+
+
+async def test_assign_users_commits_before_cache_eviction():
+    """Cache eviction must happen after the DB transaction is closed.
+
+    A whole-keyspace Redis scan inside the open transaction let PostgreSQL
+    drop the idle-in-transaction connection, so the audit SAVEPOINT failed
+    and the whole assignment rolled back.
+    """
+    from shared import sdk_roles
+
+    user_id = uuid4()
+    role_id = uuid4()
+    session = AsyncMock()
+    empty_result = SimpleNamespace(scalar_one_or_none=lambda: None)
+    session.execute = AsyncMock(return_value=empty_result)
+
+    events: list[object] = []
+
+    async def emit_audit(*args, **kwargs):
+        events.append("audit")
+
+    async def invalidate_role_users(org_id, target_role_id, user_ids=None):
+        events.append(("invalidate", list(user_ids or [])))
+        session.commit.assert_awaited_once()
+
+    async def invalidate_user(user_uuid):
+        events.append(("user_cache", user_uuid))
+
+    with (
+        patch("src.services.audit.emit_audit", new=emit_audit),
+        patch("src.core.cache.invalidate_role_users", new=invalidate_role_users),
+        patch("shared.role_cache.invalidate_user", new=invalidate_user),
+    ):
+        await sdk_roles.assign_users_to_role(
+            session,
+            role_id=role_id,
+            user_ids=[str(user_id)],
+            actor_email="a@t.local",
+        )
+
+    assert events[0] == "audit"
+    assert events[1] == ("invalidate", [str(user_id)])
+    assert events[2] == ("user_cache", user_id)
+    session.commit.assert_awaited_once()
