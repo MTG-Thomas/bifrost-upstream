@@ -750,9 +750,10 @@ async def assign_users_to_role(
         raise RoleServiceError(409, "Builtin roles cannot be assigned entities")
     role = await _load_role_info(session, role_id)
 
-    # Track newly-assigned users so we can invalidate the per-user role cache.
-    # Skip users already assigned (no cache impact) and users that didn't resolve.
-    affected_user_ids: list[UUID] = []
+    # Track every resolved user, including ones already assigned: if a prior
+    # eviction failed after the commit, a retry must still clear the stale
+    # cache. Unresolvable entries are skipped entirely.
+    resolved_user_ids: dict[UUID, None] = {}
 
     for user_id_str in user_ids:
         # Try to parse as UUID, otherwise lookup by email
@@ -769,6 +770,8 @@ async def assign_users_to_role(
 
         if is_system_account(user_uuid):
             raise RoleServiceError(422, SYSTEM_ACCOUNT_ROLE_MESSAGE)
+
+        resolved_user_ids[user_uuid] = None
 
         # Check if already assigned
         existing = await session.execute(
@@ -799,7 +802,6 @@ async def assign_users_to_role(
             )
         except RoleAssignmentError as exc:
             raise RoleServiceError(exc.status_code, exc.detail) from None
-        affected_user_ids.append(user_uuid)
 
     await session.flush()
     logger.info(f"Assigned users to role {log_safe(role_id)}")
@@ -821,14 +823,15 @@ async def assign_users_to_role(
     from shared.role_cache import invalidate_user as invalidate_user_role_cache
 
     # Invalidate cache (roles are global, no org_id needed). Evict only the
-    # affected users' form caches instead of scanning the whole keyspace.
+    # resolved users' form caches instead of scanning the whole keyspace.
     await invalidate_role_users(
-        None, str(role_id), user_ids=[str(uid) for uid in affected_user_ids]
+        None, str(role_id), user_ids=[str(uid) for uid in resolved_user_ids]
     )
 
-    # Per-user role cache: drop entries for each newly-assigned user so the
-    # next read sees the new role membership.
-    for affected in affected_user_ids:
+    # Per-user role cache: drop entries for every resolved user, including
+    # already-assigned ones, so a retry after a missed eviction cannot leave
+    # stale membership cached for an hour.
+    for affected in resolved_user_ids:
         await invalidate_user_role_cache(affected)
 
 

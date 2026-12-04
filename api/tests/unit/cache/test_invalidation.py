@@ -265,8 +265,28 @@ class TestRoleInvalidation:
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_role_users("org-789", "role-xyz", user_ids=["user-1", "user-2"])
 
-            # role_users key plus global + org form-list keys for each user
-            assert mock_redis.delete.call_count == 5
+            deleted = {call.args[0] for call in mock_redis.delete.await_args_list}
+            assert deleted == {
+                "bifrost:org:org-789:roles:role-xyz:users",
+                "bifrost:org:org-789:user_forms:user-1",
+                "bifrost:global:user_forms:user-1",
+                "bifrost:org:org-789:user_forms:user-2",
+                "bifrost:global:user_forms:user-2",
+            }
+            mock_redis.scan_iter.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_invalidate_role_users_global_only(self, mock_redis):
+        """Global role eviction deletes only global form-list keys."""
+        mock_redis.scan_iter = AsyncMock()
+        with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
+            await invalidate_role_users(None, "role-xyz", user_ids=["user-1"])
+
+            deleted = {call.args[0] for call in mock_redis.delete.await_args_list}
+            assert deleted == {
+                "bifrost:global:roles:role-xyz:users",
+                "bifrost:global:user_forms:user-1",
+            }
             mock_redis.scan_iter.assert_not_called()
 
     @pytest.mark.asyncio
