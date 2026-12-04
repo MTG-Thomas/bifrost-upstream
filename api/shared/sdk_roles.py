@@ -750,13 +750,12 @@ async def assign_users_to_role(
         raise RoleServiceError(409, "Builtin roles cannot be assigned entities")
     role = await _load_role_info(session, role_id)
 
-    # Track every resolved user, including ones already assigned: if a prior
-    # eviction failed after the commit, a retry must still clear the stale
-    # cache. Unresolvable entries are skipped entirely.
-    resolved_user_ids: dict[UUID, None] = {}
-
+    # Resolve every entry before taking any user lock. The authorization step
+    # below locks each user FOR UPDATE; acquiring those locks in stable UUID
+    # order prevents two concurrent batches from deadlocking on each other's
+    # existing members. Duplicates collapse here as well.
+    resolved: set[UUID] = set()
     for user_id_str in user_ids:
-        # Try to parse as UUID, otherwise lookup by email
         try:
             user_uuid = UUID(user_id_str)
         except ValueError:
@@ -767,7 +766,13 @@ async def assign_users_to_role(
             if not user_uuid:
                 logger.warning(f"User {log_safe(user_id_str)} not found, skipping")
                 continue
+        resolved.add(user_uuid)
 
+    # Evict every authorized resolved user, including already-assigned ones:
+    # a prior eviction may have failed after the commit.
+    evict_user_ids: list[UUID] = []
+
+    for user_uuid in sorted(resolved, key=str):
         if is_system_account(user_uuid):
             raise RoleServiceError(422, SYSTEM_ACCOUNT_ROLE_MESSAGE)
 
@@ -775,14 +780,14 @@ async def assign_users_to_role(
         # able to evict another organization's cached membership.
         user = await _require_assignment_target(session, caller, operation, role, user_uuid)
         if user is None:
-            logger.warning(f"User {log_safe(user_id_str)} not found, skipping")
+            logger.warning(f"User {log_safe(user_uuid)} not found, skipping")
             continue
         boundaries = default_boundaries(user.organization_id)
         try:
             check_boundaries(caller, reach, role, boundaries)
         except RoleAssignmentError as exc:
             raise RoleServiceError(exc.status_code, exc.detail) from None
-        resolved_user_ids[user_uuid] = None
+        evict_user_ids.append(user_uuid)
 
         # Already-assigned users are still evicted (a prior eviction may have
         # failed after the commit), but no insert is needed for them.
@@ -828,13 +833,13 @@ async def assign_users_to_role(
     # Invalidate cache (roles are global, no org_id needed). Evict only the
     # resolved users' form caches instead of scanning the whole keyspace.
     await invalidate_role_users(
-        None, str(role_id), user_ids=[str(uid) for uid in resolved_user_ids]
+        None, str(role_id), user_ids=[str(uid) for uid in evict_user_ids]
     )
 
-    # Per-user role cache: drop entries for every resolved user, including
+    # Per-user role cache: drop entries for every authorized user, including
     # already-assigned ones, so a retry after a missed eviction cannot leave
     # stale membership cached for an hour.
-    for affected in resolved_user_ids:
+    for affected in evict_user_ids:
         await invalidate_user_role_cache(affected)
 
 

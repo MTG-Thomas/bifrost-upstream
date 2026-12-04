@@ -829,6 +829,31 @@ async def test_assign_users_does_not_evict_missing_user():
     assert events == ["audit", ("invalidate", [])]
 
 
+async def test_assign_users_locks_targets_in_stable_uuid_order():
+    """Concurrent batches must take user locks in the same order."""
+    from shared import sdk_roles
+
+    first = uuid4()
+    second = uuid4()
+    input_order = [first, second] if str(first) < str(second) else [second, first]
+    session, events, patches = _assignment_service_mocks()
+    target = next(
+        p.new for p in patches if p.attribute == "_require_assignment_target"
+    )
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles.assign_users_to_role(
+            session,
+            admin_caller(),
+            role_id=uuid4(),
+            user_ids=[str(uid) for uid in reversed(input_order)],
+        )
+
+    assert [call.args[-1] for call in target.await_args_list] == input_order
+
+
 async def test_assign_users_denied_user_does_not_evict():
     """A refused target must not have its cached membership evicted."""
     from shared import sdk_roles
