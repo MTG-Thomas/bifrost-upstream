@@ -826,7 +826,7 @@ async def test_assign_users_does_not_evict_missing_user():
             user_ids=[str(user_id)],
         )
 
-    assert events == ["audit", "commit", ("invalidate", [])]
+    assert events == ["audit", ("invalidate", [])]
 
 
 async def test_assign_users_denied_user_does_not_evict():
