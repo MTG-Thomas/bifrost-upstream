@@ -1,0 +1,14 @@
+{
+  "key": "pr:72",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Reliability fix for role assignment: commit the DB transaction before cache eviction and avoid a whole-keyspace Redis scan. Restores intended behavior; no new user-facing capability, setting, or breaking change.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/72",
+      "https://github.com/MTG-Thomas/bifrost-upstream/issues/71",
+      "Delivered under the user-authorized platform fix request; three-round codex/gpt-6.2-sol review loop with all reported findings resolved. No announcement prose approval requested."
+    ]
+  }
+}

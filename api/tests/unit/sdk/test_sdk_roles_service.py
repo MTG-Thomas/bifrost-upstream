@@ -18,16 +18,36 @@ lives in ``shared.sdk_roles``; the HTTP handlers in
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException, Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.sdk_roles import RoleServiceError
 from src.services.authorization.reach import EVERYTHING
 from tests.helpers.authorization import admin_caller
+
+
+@pytest_asyncio.fixture
+async def db_session(async_engine):
+    """Keep service commits visible in each test without persisting fixtures."""
+    async with async_engine.connect() as connection:
+        transaction = await connection.begin()
+        async with AsyncSession(
+            bind=connection,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        ) as session:
+            try:
+                yield session
+            finally:
+                await session.rollback()
+                await transaction.rollback()
 
 
 def _stub_user(email: str = "admin@test.local"):
@@ -678,3 +698,275 @@ class TestBuiltinRoleGuards:
                 actor_email="a@t.local",
             )
         assert exc_info.value.status_code == 409
+
+
+def _assignment_service_mocks(already_assigned=False, missing=False, denied=False):
+    """Patch the assignment service's dependencies down to the cache seam."""
+    session = AsyncMock()
+    membership = object() if already_assigned else None
+    session.execute = AsyncMock(
+        return_value=SimpleNamespace(scalar_one_or_none=lambda: membership)
+    )
+    session.commit = AsyncMock()
+    events: list[object] = []
+
+    async def emit_audit(*args, **kwargs):
+        events.append("audit")
+
+    async def invalidate_role_users(org_id, target_role_id, user_ids=None):
+        events.append(("invalidate", list(user_ids or [])))
+
+    async def invalidate_user(user_uuid):
+        events.append(("user_cache", user_uuid))
+
+    if missing:
+        target = AsyncMock(return_value=None)
+    elif denied:
+        target = AsyncMock(side_effect=RoleServiceError(403, "denied"))
+    else:
+        target = AsyncMock(return_value=SimpleNamespace(organization_id=None))
+
+    patches = [
+        patch("src.services.audit.emit_audit", new=emit_audit),
+        patch("src.core.cache.invalidate_role_users", new=invalidate_role_users),
+        patch("shared.role_cache.invalidate_user", new=invalidate_user),
+        patch("shared.sdk_roles._load_role_info", new=AsyncMock(return_value=object())),
+        patch("shared.builtin_roles.is_builtin_role_id", new=lambda role_id: False),
+        patch(
+            "src.services.authorization.enforce.operation_reach",
+            new=lambda caller, op: EVERYTHING,
+        ),
+        patch("shared.sdk_roles._require_assignment_target", new=target),
+        patch(
+            "src.services.user_role_assignments.check_boundaries",
+            new=lambda *args, **kwargs: None,
+        ),
+        patch(
+            "src.services.user_role_assignments.default_boundaries",
+            new=lambda org: [],
+        ),
+        patch(
+            "src.services.user_role_assignments.insert_assignment",
+            new=AsyncMock(),
+        ),
+        patch("shared.system_account_guard.is_system_account", new=lambda uid: False),
+    ]
+    return session, events, patches
+
+
+async def test_assign_users_commits_before_cache_eviction():
+    """Cache eviction must happen after the DB transaction is closed.
+
+    A whole-keyspace Redis scan inside the open transaction let PostgreSQL
+    drop the idle-in-transaction connection, so the audit SAVEPOINT failed
+    and the whole assignment rolled back.
+    """
+    from shared import sdk_roles
+
+    user_id = uuid4()
+    role_id = uuid4()
+    session, events, patches = _assignment_service_mocks()
+    session.commit = AsyncMock(side_effect=lambda: events.append("commit"))
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles.assign_users_to_role(
+            session,
+            admin_caller(),
+            role_id=role_id,
+            user_ids=[str(user_id)],
+        )
+
+    assert events == [
+        "audit",
+        "commit",
+        ("invalidate", [str(user_id)]),
+        ("user_cache", user_id),
+    ]
+    session.commit.assert_awaited_once()
+
+
+async def test_assign_users_retry_evicts_already_assigned_user():
+    """A retry after a missed eviction still clears the stale cache."""
+    from shared import sdk_roles
+
+    user_id = uuid4()
+    role_id = uuid4()
+    session, events, patches = _assignment_service_mocks(already_assigned=True)
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles.assign_users_to_role(
+            session,
+            admin_caller(),
+            role_id=role_id,
+            user_ids=[str(user_id)],
+        )
+
+    assert ("invalidate", [str(user_id)]) in events
+    assert ("user_cache", user_id) in events
+
+
+async def test_assign_users_does_not_evict_missing_user():
+    """A UUID that resolves to no user must not be queued for eviction."""
+    from shared import sdk_roles
+
+    user_id = uuid4()
+    session, events, patches = _assignment_service_mocks(missing=True)
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles.assign_users_to_role(
+            session,
+            admin_caller(),
+            role_id=uuid4(),
+            user_ids=[str(user_id)],
+        )
+
+    assert events == ["audit", ("invalidate", [])]
+
+
+async def test_assign_users_locks_targets_in_stable_uuid_order():
+    """Concurrent batches must take user locks in the same order."""
+    from shared import sdk_roles
+
+    first = uuid4()
+    second = uuid4()
+    input_order = [first, second] if str(first) < str(second) else [second, first]
+    session, events, patches = _assignment_service_mocks()
+    target = next(
+        p.new for p in patches if p.attribute == "_require_assignment_target"
+    )
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles.assign_users_to_role(
+            session,
+            admin_caller(),
+            role_id=uuid4(),
+            user_ids=[str(uid) for uid in reversed(input_order)],
+        )
+
+    assert [call.args[-1] for call in target.await_args_list] == input_order
+
+
+async def test_assign_users_denied_user_does_not_evict():
+    """A refused target must not have its cached membership evicted."""
+    from shared import sdk_roles
+
+    user_id = uuid4()
+    session, events, patches = _assignment_service_mocks(denied=True)
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        with pytest.raises(RoleServiceError) as exc_info:
+            await sdk_roles.assign_users_to_role(
+                session,
+                admin_caller(),
+                role_id=uuid4(),
+                user_ids=[str(user_id)],
+            )
+
+    assert exc_info.value.status_code == 403
+    assert events == []
+
+
+async def test_assignment_target_lock_allows_audit_foreign_key_share():
+    """Target locks must be FOR NO KEY UPDATE, not FOR UPDATE.
+
+    A plain FOR UPDATE conflicts with the FOR KEY SHARE an audit insert takes
+    on its actor row, so concurrent role requests can silently lose an audit
+    event when the savepoint is aborted.
+    """
+    from sqlalchemy.dialects import postgresql
+
+    from shared import sdk_roles
+
+    session = AsyncMock()
+    session.scalar = AsyncMock(
+        return_value=SimpleNamespace(organization_id=uuid4())
+    )
+    patches = [
+        patch(
+            "src.services.authorization.enforce.require_operation",
+            new=lambda *args, **kwargs: None,
+        ),
+        patch(
+            "src.services.authorization.enforce.held_permissions_by_user",
+            new=AsyncMock(return_value={}),
+        ),
+        patch(
+            "src.services.authorization.enforce.require_unprotected",
+            new=lambda *args, **kwargs: None,
+        ),
+        patch(
+            "src.services.authorization.privilege.is_privileged_principal",
+            new=lambda held: False,
+        ),
+        patch(
+            "src.services.user_role_assignments.check_role_change",
+            new=lambda *args, **kwargs: None,
+        ),
+    ]
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles._require_assignment_target(
+            session, admin_caller(), "roles.users.assign", object(), uuid4()
+        )
+
+    statement = session.scalar.await_args.args[0]
+    assert "FOR NO KEY UPDATE" in str(statement.compile(dialect=postgresql.dialect()))
+
+
+async def test_remove_users_locks_in_stable_uuid_order():
+    """Bulk unassignment must take user locks in the same order as assignment."""
+    from shared import sdk_roles
+
+    first, second = uuid4(), uuid4()
+    ordered = sorted([first, second], key=str)
+    session = AsyncMock()
+    session.execute = AsyncMock(
+        return_value=SimpleNamespace(scalars=lambda: iter(list(reversed(ordered))))
+    )
+    target = AsyncMock(return_value=object())
+
+    async def invalidate_role_users(org_id, role_id, user_ids=None):
+        return None
+
+    async def invalidate_user(user_uuid):
+        return None
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            patch(
+                "src.services.authorization.enforce.operation_reach",
+                new=lambda *args, **kwargs: None,
+            )
+        )
+        stack.enter_context(
+            patch("shared.sdk_roles._load_role_info", new=AsyncMock(return_value=object()))
+        )
+        stack.enter_context(
+            patch("shared.sdk_roles._require_assignment_target", new=target)
+        )
+        stack.enter_context(
+            patch("src.core.cache.invalidate_role_users", new=invalidate_role_users)
+        )
+        stack.enter_context(
+            patch("shared.role_cache.invalidate_user", new=invalidate_user)
+        )
+        await sdk_roles.remove_users_from_role(
+            session,
+            admin_caller(),
+            role_id=uuid4(),
+            user_ids=[first, second],
+            operation="roles.users.remove",
+        )
+
+    assert [call.args[-1] for call in target.await_args_list] == ordered

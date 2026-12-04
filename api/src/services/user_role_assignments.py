@@ -320,11 +320,13 @@ async def _load_target(
     if lock:
         # A write locks the user before any guard locks a role (the
         # last-admin check locks Platform Admin), the order identity
-        # provisioning uses, so the two can't deadlock.
+        # provisioning uses, so the two can't deadlock. NO KEY keeps this
+        # lock compatible with the FOR KEY SHARE used by audit_logs.user_id
+        # checks while still serializing concurrent role writes.
         user = await session.scalar(
             select(User)
             .where(User.id == user_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
     else:
