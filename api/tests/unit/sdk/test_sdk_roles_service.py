@@ -700,7 +700,7 @@ class TestBuiltinRoleGuards:
         assert exc_info.value.status_code == 409
 
 
-def _assignment_service_mocks(already_assigned=False):
+def _assignment_service_mocks(already_assigned=False, missing=False, denied=False):
     """Patch the assignment service's dependencies down to the cache seam."""
     session = AsyncMock()
     membership = object() if already_assigned else None
@@ -719,19 +719,26 @@ def _assignment_service_mocks(already_assigned=False):
     async def invalidate_user(user_uuid):
         events.append(("user_cache", user_uuid))
 
+    if missing:
+        target = AsyncMock(return_value=None)
+    elif denied:
+        target = AsyncMock(side_effect=RoleServiceError(403, "denied"))
+    else:
+        target = AsyncMock(return_value=SimpleNamespace(organization_id=None))
+
     patches = [
         patch("src.services.audit.emit_audit", new=emit_audit),
         patch("src.core.cache.invalidate_role_users", new=invalidate_role_users),
         patch("shared.role_cache.invalidate_user", new=invalidate_user),
         patch("shared.sdk_roles._load_role_info", new=AsyncMock(return_value=object())),
-        patch("shared.sdk_roles.is_builtin_role_id", new=lambda role_id: False),
-        patch("shared.sdk_roles.operation_reach", new=lambda caller, op: EVERYTHING),
+        patch("shared.builtin_roles.is_builtin_role_id", new=lambda role_id: False),
         patch(
-            "shared.sdk_roles._require_assignment_target",
-            new=AsyncMock(return_value=SimpleNamespace(organization_id=None)),
+            "src.services.authorization.enforce.operation_reach",
+            new=lambda caller, op: EVERYTHING,
         ),
+        patch("shared.sdk_roles._require_assignment_target", new=target),
         patch(
-            "src.services.authorization.enforce.check_boundaries",
+            "src.services.user_role_assignments.check_boundaries",
             new=lambda *args, **kwargs: None,
         ),
         patch(
@@ -800,3 +807,45 @@ async def test_assign_users_retry_evicts_already_assigned_user():
 
     assert ("invalidate", [str(user_id)]) in events
     assert ("user_cache", user_id) in events
+
+
+async def test_assign_users_does_not_evict_missing_user():
+    """A UUID that resolves to no user must not be queued for eviction."""
+    from shared import sdk_roles
+
+    user_id = uuid4()
+    session, events, patches = _assignment_service_mocks(missing=True)
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        await sdk_roles.assign_users_to_role(
+            session,
+            admin_caller(),
+            role_id=uuid4(),
+            user_ids=[str(user_id)],
+        )
+
+    assert events == ["audit", "commit", ("invalidate", [])]
+
+
+async def test_assign_users_denied_user_does_not_evict():
+    """A refused target must not have its cached membership evicted."""
+    from shared import sdk_roles
+
+    user_id = uuid4()
+    session, events, patches = _assignment_service_mocks(denied=True)
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        with pytest.raises(RoleServiceError) as exc_info:
+            await sdk_roles.assign_users_to_role(
+                session,
+                admin_caller(),
+                role_id=uuid4(),
+                user_ids=[str(user_id)],
+            )
+
+    assert exc_info.value.status_code == 403
+    assert events == []

@@ -771,18 +771,8 @@ async def assign_users_to_role(
         if is_system_account(user_uuid):
             raise RoleServiceError(422, SYSTEM_ACCOUNT_ROLE_MESSAGE)
 
-        resolved_user_ids[user_uuid] = None
-
-        # Check if already assigned
-        existing = await session.execute(
-            select(UserRoleORM).where(
-                UserRoleORM.user_id == user_uuid,
-                UserRoleORM.role_id == role_id,
-            )
-        )
-        if existing.scalar_one_or_none():
-            continue
-
+        # Authorize before queuing any cache eviction: a caller must not be
+        # able to evict another organization's cached membership.
         user = await _require_assignment_target(session, caller, operation, role, user_uuid)
         if user is None:
             logger.warning(f"User {log_safe(user_id_str)} not found, skipping")
@@ -792,6 +782,19 @@ async def assign_users_to_role(
             check_boundaries(caller, reach, role, boundaries)
         except RoleAssignmentError as exc:
             raise RoleServiceError(exc.status_code, exc.detail) from None
+        resolved_user_ids[user_uuid] = None
+
+        # Already-assigned users are still evicted (a prior eviction may have
+        # failed after the commit), but no insert is needed for them.
+        existing = await session.execute(
+            select(UserRoleORM).where(
+                UserRoleORM.user_id == user_uuid,
+                UserRoleORM.role_id == role_id,
+            )
+        )
+        if existing.scalar_one_or_none():
+            continue
+
         try:
             await insert_assignment(
                 session,

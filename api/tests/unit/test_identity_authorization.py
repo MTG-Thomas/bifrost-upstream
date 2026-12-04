@@ -8,8 +8,10 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 import shared.account_guards as account_guards
 from shared.builtin_roles import (
@@ -32,6 +34,23 @@ from src.services.user_role_assignments import RoleAssignmentError
 from tests.helpers.authorization import admin_caller
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def committable_db_session(async_engine):
+    """Session for tests that call services which commit their own transaction."""
+    async with async_engine.connect() as connection:
+        transaction = await connection.begin()
+        async with AsyncSession(
+            bind=connection,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        ) as session:
+            try:
+                yield session
+            finally:
+                await session.rollback()
+                await transaction.rollback()
 
 
 def _delegate(
@@ -1323,9 +1342,10 @@ class TestRoleAssignments:
             await self._put(db_session, admin_caller(user_id=user.id), user, additional=[])
         assert exc_info.value.status_code == 409
 
-    async def test_assign_users_to_role_writes_the_default_boundary(self, db_session) -> None:
+    async def test_assign_users_to_role_writes_the_default_boundary(self, committable_db_session) -> None:
         from shared.sdk_roles import assign_users_to_role
 
+        db_session = committable_db_session
         org = await _org(db_session)
         user = await _user(db_session, org.id)
         role = await _role(db_session)
