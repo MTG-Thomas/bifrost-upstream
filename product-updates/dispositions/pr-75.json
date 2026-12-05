@@ -9,11 +9,12 @@
     "review_ref": "https://github.com/MTG-Thomas/bifrost-upstream/pull/75"
   },
   "review": {
-    "status": "draft",
+    "status": "approved",
     "evidence": [
       "https://github.com/MTG-Thomas/bifrost-upstream/pull/75",
       "https://github.com/MTG-Thomas/bifrost-upstream/issues/74",
-      "Draft classification for an RFC implementation; awaiting owner review."
+      "Owner approved the copy, the security review and RFC #74's recommended decisions (install-local per-workflow binding; refuse an install move that would strand an identity) on 2026-12-05.",
+      "Security review: no new authority. An identity-only PATCH keeps run_identity_allowed and require_delegation; the manifest cannot carry the field, so a package cannot raise its own run identity; moving an install refuses a binding that would no longer fit. Covered by tests/e2e/platform/test_solution_workflow_run_identity.py (passed in CI run 47566063279)."
     ]
   }
 }
