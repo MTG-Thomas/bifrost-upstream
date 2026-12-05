@@ -1,0 +1,19 @@
+{
+  "key": "pr:75",
+  "classification": "highlight",
+  "entry_ids": [
+    "6d92f9d2-740e-4309-8d1c-e120ddd5c877"
+  ],
+  "security_review": {
+    "status": "required",
+    "review_ref": "https://github.com/MTG-Thomas/bifrost-upstream/pull/75"
+  },
+  "review": {
+    "status": "draft",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/75",
+      "https://github.com/MTG-Thomas/bifrost-upstream/issues/74",
+      "Draft classification for an RFC implementation; awaiting owner review."
+    ]
+  }
+}
