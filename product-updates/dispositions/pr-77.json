@@ -4,11 +4,12 @@
   "entry_ids": [],
   "reason": "Workflow conversion analysis no longer proposes code.execute for workflows that dispatch named workflows through the SDK, which never sends inline code. Restores the intended least-privilege proposal; no new user-facing capability, setting, or breaking change.",
   "review": {
-    "status": "draft",
+    "status": "approved",
     "evidence": [
       "https://github.com/MTG-Thomas/bifrost-upstream/pull/77",
       "https://github.com/MTG-Thomas/bifrost-upstream/issues/76",
-      "Focused unit tests and ./test.sh quality api passed. Awaiting maintainer review before approval."
+      "https://github.com/gobifrost/bifrost/issues/1583",
+      "Approved by Thomas on 2026-12-05 after focused unit tests, ./test.sh quality api and a dev-stack before/after check (restricted unattended dispatch succeeded with users.impersonate and workflows.execute only). No announcement prose."
     ]
   }
 }
