@@ -1,0 +1,102 @@
+name: Verify ARM64 Release Compose Gate
+on:
+  push:
+    branches: [t3/1733-arm64-smoke-proof]
+
+permissions:
+  contents: read
+env:
+  REGISTRY: ghcr.io
+  API_IMAGE: gobifrost/bifrost-api
+  CLIENT_IMAGE: gobifrost/bifrost-client
+
+jobs:
+  # Stage the published cbf9b88 ARM64 api candidate for a read-only rehearsal.
+  build-api:
+    runs-on: ubuntu-latest
+    steps:
+      - run: printf '%s' sha256:849ce8e6e3814f9d086d7bf5242711c10ce16589fd4ac2293203a048726cadd6 > "$RUNNER_TEMP/api-release-digest.txt"
+      - name: Supply the api digest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-release-digest-${{ github.sha }}-arm64
+          path: ${{ runner.temp }}/api-release-digest.txt
+          retention-days: 1
+          overwrite: true
+
+  # Stage the published cbf9b88 ARM64 client candidate for a read-only rehearsal.
+  build-client:
+    runs-on: ubuntu-latest
+    steps:
+      - run: printf '%s' sha256:0910a3d7b303c325a0ce2821229917329462cb0322f113c10b1f5e2df93b3905 > "$RUNNER_TEMP/client-release-digest.txt"
+      - name: Supply the client digest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-release-digest-${{ github.sha }}-arm64
+          path: ${{ runner.temp }}/client-release-digest.txt
+          retention-days: 1
+          overwrite: true
+
+  test-release-arm64:
+    if: >-
+      !cancelled() &&
+      github.repository == 'MTG-Thomas/bifrost-upstream' &&
+      needs.build-api.result == 'success' &&
+      needs.build-client.result == 'success'
+    needs: [build-api, build-client]
+    name: ARM64 Production Compose Smoke
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      api_digest: ${{ steps.smoke.outputs.api_digest }}
+      client_digest: ${{ steps.smoke.outputs.client_digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download arm64 API release digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: api-release-digest-${{ github.sha }}-arm64
+          path: ${{ runner.temp }}/api-release-arm64
+
+      - name: Download arm64 client release digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client-release-digest-${{ github.sha }}-arm64
+          path: ${{ runner.temp }}/client-release-arm64
+
+      - name: Run production Compose with the ARM64 release images
+        id: smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          api_digest=$(<"$RUNNER_TEMP/api-release-arm64/api-release-digest.txt")
+          client_digest=$(<"$RUNNER_TEMP/client-release-arm64/client-release-digest.txt")
+          for digest in "$api_digest" "$client_digest"; do
+            if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Invalid ARM64 release digest artifact" >&2
+              exit 1
+            fi
+          done
+          scripts/release/arm64_compose_smoke.sh \
+            "$REGISTRY/$API_IMAGE@$api_digest" "$REGISTRY/$CLIENT_IMAGE@$client_digest"
+          echo "api_digest=$api_digest" >> "$GITHUB_OUTPUT"
+          echo "client_digest=$client_digest" >> "$GITHUB_OUTPUT"
+
+
+  verify:
+    runs-on: ubuntu-latest
+    needs: [test-release-arm64]
+    steps:
+      - name: Assert the publishers receive exactly the tested digests
+        env:
+          API_DIGEST: ${{ needs.test-release-arm64.outputs.api_digest }}
+          CLIENT_DIGEST: ${{ needs.test-release-arm64.outputs.client_digest }}
+        run: |
+          test "$API_DIGEST" = sha256:849ce8e6e3814f9d086d7bf5242711c10ce16589fd4ac2293203a048726cadd6
+          test "$CLIENT_DIGEST" = sha256:0910a3d7b303c325a0ce2821229917329462cb0322f113c10b1f5e2df93b3905
