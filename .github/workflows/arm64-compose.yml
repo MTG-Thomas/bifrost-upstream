@@ -1,0 +1,68 @@
+name: ARM64 Production Compose Smoke
+
+on:
+  push:
+    branches: [t3/arm64-compose-cbf9b88]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'MTG-Thomas/bifrost-upstream'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Published Images With the Production Compose File
+        shell: bash
+        env:
+          BIFROST_VERSION: sha-cbf9b88
+          BIFROST_USAGE_REPORTING_ENABLED: "false"
+          BIFROST_DEFAULT_USER_EMAIL: compose-smoke@example.com
+          COMPOSE_FILE: docker-compose.yml
+          COMPOSE_PROJECT_NAME: arm64-smoke
+        run: |
+          set -euo pipefail
+          uname -m
+          test "$(uname -m)" = aarch64
+          free -h
+          docker ps
+          docker compose version
+          test "$(git hash-object docker-compose.yml)" = 2c7ce3bbf097d251923def6a138e1d9cffc5929c
+
+          for key in POSTGRES_PASSWORD SEAWEEDFS_SECRET_KEY BIFROST_SECRET_KEY BIFROST_DEFAULT_USER_PASSWORD; do
+            value="$(openssl rand -hex 24)"
+            echo "::add-mask::$value"
+            export "$key=$value"
+          done
+          cleanup() {
+            docker compose ps --all
+            docker compose down --volumes --timeout 15
+            test -z "$(docker ps -aq --filter label=com.docker.compose.project=arm64-smoke)"
+            test -z "$(docker volume ls -q --filter label=com.docker.compose.project=arm64-smoke)"
+          }
+          trap cleanup EXIT
+          docker compose pull --quiet
+          for image in $(docker compose config --images | sort -u); do
+            docker image inspect --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$image"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/arm64
+          done
+          docker compose up --no-build --pull never --wait --wait-timeout 240
+          docker compose ps -a
+          curl -fsS --max-time 10 http://127.0.0.1:3000/ | grep -F '<div id="root"></div>'
+          docker compose exec -T redis redis-cli ping | grep -Fx PONG
+          docker compose exec -T pgbouncer pg_isready -h localhost -p 5432 -U bifrost
+          docker compose exec -T postgres psql -U bifrost -d bifrost -Atc 'SELECT version_num FROM alembic_version' | grep .
+          mapfile -t workers < <(docker compose ps -q worker)
+          test "${#workers[@]}" = 2
+          hosts="$(docker inspect --format '{{.Config.Hostname}}' "${workers[@]}" | paste -sd,)"
+          docker compose exec -T -e "WORKER_HOSTS=$hosts" api python - < scripts/arm64_compose_smoke.py
+          docker compose ps --all --format json | jq -es '
+            (map(.Service) | sort) == ["api","client","init","pgbouncer","postgres","redis","seaweedfs","worker","worker"]
+            and all(.[];
+              if .Service == "init" then .State == "exited" and .ExitCode == 0
+              elif .Service == "client" or .Service == "seaweedfs" then .State == "running"
+              else .State == "running" and .Health == "healthy" end)'
