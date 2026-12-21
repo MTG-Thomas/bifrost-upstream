@@ -40,6 +40,7 @@ from src.models.enums import EventDeliveryStatus, EventSourceType, EventStatus, 
 from src.models.orm.events import Event, EventDelivery, EventSource
 from src.models.orm.scheduler_diagnostics import SchedulerTaskState
 from src.repositories.events import EventSubscriptionRepository
+from src.scheduler.registry import ScheduledTaskOutcome
 from src.services.cron_parser import get_schedule_zone
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,9 @@ DEFAULT_SCAN_WINDOW = timedelta(seconds=60)
 # Longest outage whose missed occurrences still fire; matches the trigger
 # misfire grace so a delayed run and a failover behave the same way.
 MAX_CATCH_UP = timedelta(minutes=10)
+# Frequent-schedule warnings already logged in this process, by source and
+# expression. The processor runs every minute; one warning per change is enough.
+_frequent_schedule_warned: dict[uuid.UUID, str] = {}
 
 
 def _next_interval_seconds(cron_expression: str, now_utc: datetime, timezone_name: str) -> float:
@@ -111,7 +115,7 @@ async def _advance_scan_cursor(db: AsyncSession, now_utc: datetime) -> None:
     )
 
 
-async def process_schedule_sources() -> dict[str, Any]:
+async def process_schedule_sources() -> ScheduledTaskOutcome:
     """
     Process schedule event sources.
 
@@ -181,7 +185,11 @@ async def process_schedule_sources() -> dict[str, Any]:
                             ss.timezone,
                         )
 
-                        if interval_seconds < 300:  # Less than 5 minutes
+                        if (
+                            interval_seconds < 300  # Less than 5 minutes
+                            and _frequent_schedule_warned.get(source.id) != cron_expression
+                        ):
+                            _frequent_schedule_warned[source.id] = cron_expression
                             logger.warning(
                                 f"Schedule interval for source {source.name} is "
                                 f"{interval_seconds}s (< 5 minutes)"
@@ -395,4 +403,21 @@ async def process_schedule_sources() -> dict[str, Any]:
         f"Errors={len(results['errors'])}"
     )
 
-    return results
+    if results["errors"]:
+        completed_sources = max(results["total_sources"] - len(results["errors"]), 0)
+        return ScheduledTaskOutcome(
+            summary=(
+                f"Failed: {len(results['errors'])} schedule source(s) could not be scanned; "
+                f"{completed_sources} source(s) completed"
+            ),
+            failed=True,
+            details=results,
+        )
+    return ScheduledTaskOutcome(
+        summary=(
+            f"Completed: {results['total_sources']} source(s), "
+            f"{results['events_created']} event(s), "
+            f"{results['deliveries_queued']} delivery run(s) queued"
+        ),
+        details=results,
+    )

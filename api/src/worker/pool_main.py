@@ -35,6 +35,7 @@ from shared.schema_gate import wait_for_schema
 from shared.version import get_version
 from src.config import get_settings
 from src.core.database import close_db, get_db_context, get_engine, init_db
+from src.core.log_safety import HandledErrorEvent, configure_service_logging, report_handled_error
 from src.core.redis_client import PendingExecution
 from src.jobs.schedulers.platform_jobs import (
     ClaimedPlatformJob,
@@ -66,6 +67,7 @@ from src.services.worker_pool.claims import (
     PoolClaim,
     SUPPORTED_HANDLERS,
     admit_worker,
+    acknowledge_drain,
     begin_drain,
     begin_idle_drain,
     claim_next,
@@ -80,10 +82,7 @@ from src.worker.remote.protocol import (
     WORKER_DRAIN_GRACE_SECONDS as DRAIN_GRACE_SECONDS,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
+configure_service_logging(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -168,6 +167,7 @@ class PoolWorker:
         self._agent_consumer: AgentConsumer | None = None
         self._package_consumer = None
         self.package_generation = 0
+        self._package_checkpoint_loaded = not hosts_remote_work
         self._service_claim_loop = None
         # Measured during executor startup (src.services.memory_requests).
         self.budget: MemoryBudget | None = None
@@ -197,7 +197,12 @@ class PoolWorker:
     def request_stop(self) -> None:
         """SIGTERM or SIGINT: stop claiming and drain within the grace."""
         self._terminating.set()
+        self._stop_claiming()
+
+    def _stop_claiming(self) -> None:
         self._stop.set()
+        if self.admission is not None and self.hosts_remote_work:
+            self.admission.close_claims()
 
     async def _idle_seconds(self) -> int:
         """Idle time, read again at most every ``POLICY_REFRESH_SECONDS``."""
@@ -367,14 +372,14 @@ class PoolWorker:
                 name="pool-diagnostics-heartbeat",
             ),
         ]
-        if self.hosts_remote_work:
+        if self.hosts_remote_work and not self._stop.is_set():
             # Runtime package generations apply to every executor. They are
             # maintenance of its workflow environment, not borrowed work.
             background.append(asyncio.create_task(self._package_loop(), name="pool-packages"))
             if self.execution_lane == "normal":
                 background.append(asyncio.create_task(self._platform_job_loop(), name="pool-platform-jobs"))
             background.extend(await self._start_background_control())
-        if self._on_ready is not None:
+        if self._on_ready is not None and not self._stop.is_set():
             self._on_ready()
         try:
             await self._claim_loop()
@@ -407,13 +412,15 @@ class PoolWorker:
         """
         await retire_worker(self.incarnation_id, runs_handled=self.runs_handled)
 
+    async def _boot_package_generation(self) -> int:
+        """Sample before a local workflow pool installs its requirements."""
+        return await current_package_generation()
+
     async def _start_executor(self) -> None:
         """Start the pool, consumers, memory gate and service supervision."""
         if self.hosts_remote_work:
-            # Read the package generation before the pool installs requirements:
-            # a change committed in between is then applied again (installs are
-            # idempotent) instead of being missed.
-            self.package_generation = await current_package_generation()
+            self.package_generation = await self._boot_package_generation()
+            self._package_checkpoint_loaded = True
             self._workflow_consumer = self._make_workflow_consumer()
             self._workflow_consumer.owner_worker_id = self.incarnation_id
             await self._workflow_consumer.start_pool()
@@ -446,6 +453,8 @@ class PoolWorker:
                     workflow_growth=pool.workflow_growth,
                     claims_open=self._claims_open,
                 )
+        if self._stop.is_set():
+            self._stop_claiming()
         if self._workflow_consumer is not None:
             pool = self._workflow_consumer._pool
             pool.memory_kill_growth_bytes = max(
@@ -483,6 +492,7 @@ class PoolWorker:
                     and time.monotonic() - last_activity >= await self._idle_seconds()
                 ):
                     if await begin_idle_drain(self.incarnation_id):
+                        self._stop_claiming()
                         return
                     # Part of the warm minimum: stay ready and look again later.
                     last_activity = time.monotonic()
@@ -491,6 +501,7 @@ class PoolWorker:
                     and time.monotonic() - started >= self.settings.pool_max_lifetime_seconds
                 ):
                     await begin_drain(self.incarnation_id, "max_lifetime")
+                    self._stop_claiming()
                     return
             except asyncio.CancelledError:
                 raise
@@ -536,7 +547,7 @@ class PoolWorker:
             # Nothing while over the memory threshold: work waits for an
             # executor with room, and the controller starts one if none has it.
             self._admission_blocked = fits is None
-            if fits is None:
+            if fits is None or self._stop.is_set():
                 return None
             claim = await claim_next(
                 self.incarnation_id,
@@ -752,8 +763,8 @@ class PoolWorker:
     async def _run_platform_job(self, claim) -> None:  # type: ignore[no-untyped-def]
         try:
             await self._execute_platform_job(claim)
-        except Exception:
-            logger.exception("Platform job runner failed", extra={"job_id": str(claim.id)})
+        except Exception as exc:
+            report_handled_error(logger, HandledErrorEvent.PLATFORM_JOB_RUNNER_FAILED, exc, job_id=claim.id)
         finally:
             self._platform_jobs.discard(claim.id)
             assert self.admission is not None
@@ -790,22 +801,27 @@ class PoolWorker:
         change wakes the pool, and sweeps every SWEEP_SECONDS in case a
         wake-up was lost.
         """
-        assert self.hosts_remote_work and self._package_consumer is not None
         while True:
-            try:
-                for change in await package_changes_after(self.package_generation):
-                    await self._package_consumer.process_message(change_message(change))
-                    self.package_generation = change.id
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Pool worker package reconcile failed")
-            # Timing out is the sweep; a wake-up ends the wait early.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._package_wake.wait(), SWEEP_SECONDS)
-            # Cleared before the next read, so a change committed after this
-            # point wakes another pass instead of being missed.
-            self._package_wake.clear()
+            await self._apply_pending_package_changes()
+            await self._wait_for_package_changes()
+
+    async def _apply_pending_package_changes(self) -> bool:
+        assert self.hosts_remote_work and self._package_consumer is not None
+        try:
+            for change in await package_changes_after(self.package_generation):
+                await self._package_consumer.process_message(change_message(change))
+                self.package_generation = change.id
+        except Exception:
+            logger.exception("Pool worker package reconcile failed")
+            return False
+        return True
+
+    async def _wait_for_package_changes(self) -> None:
+        # Timing out is the sweep; a wake-up ends the wait early. Clear the
+        # event before reading again so a later commit wakes another pass.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._package_wake.wait(), SWEEP_SECONDS)
+        self._package_wake.clear()
 
     async def _heartbeat_loop(self) -> None:
         while True:
@@ -817,7 +833,7 @@ class PoolWorker:
                     active_runs=self.active_runs(),
                     active_handler_counts=self.active_handler_counts(),
                     runs_handled=self.runs_handled,
-                    package_generation=self.package_generation,
+                    package_generation=self.package_generation if self._package_checkpoint_loaded else None,
                     memory_pressured=(
                         self.admission is not None and self.admission.pressured()
                     ),
@@ -838,7 +854,7 @@ class PoolWorker:
                     self._lost = True
                 if state not in ("starting", "ready"):
                     # The controller drained or lost this worker: stop claiming.
-                    self._stop.set()
+                    self._stop_claiming()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -881,6 +897,15 @@ class PoolWorker:
         running at its end is recorded as interrupted by shutdown. An
         executor declared lost has no grace: its runs already ended.
         """
+        self._stop_claiming()
+        if self.static and self.hosts_remote_work and not self._lost and self.admission is not None:
+            await self.admission.wait_for_claims()
+            try:
+                await asyncio.wait_for(
+                    acknowledge_drain(self.incarnation_id), timeout=HEARTBEAT_SECONDS
+                )
+            except Exception:
+                logger.exception("Pool worker could not acknowledge its drain")
         if self._service_claim_loop is not None:
             try:
                 await self._service_claim_loop.stop()

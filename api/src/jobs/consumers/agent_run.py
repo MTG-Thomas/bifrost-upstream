@@ -20,7 +20,7 @@ from src.core.database import get_session_factory
 from src.core.database_retry import RetryBudget, run_with_database_retry
 from src.core.pubsub import publish_agent_run_update, publish_chat_run_event
 from src.models.contracts.agents import ChatStreamChunk
-from src.models.enums import MessageRole
+from src.models.enums import ADDRESSED_TRIGGER, MessageRole
 from src.models.orm.agents import Agent, Conversation, Message
 from src.models.orm.agent_runs import AgentRun
 from src.models.orm.organizations import Organization
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from src.models.orm.work_dispatches import WorkDispatch
     from src.services.authorization.enforce import Caller
     from src.services.execution.autonomous_agent_executor import ActingUser
+    from src.services.specialist_threads import SpecialistTurn
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,35 @@ ACTING_USER_UNAVAILABLE_ERROR = "Agent run actor is unavailable"
 TERMINAL_AGENT_RUN_STATUSES = frozenset(
     {"completed", "failed", "budget_exceeded", "timeout", "cancelled"}
 )
+
+
+async def _fail_specialist_turn(db: AsyncSession, run: AgentRun) -> None:
+    from src.services.specialist_threads import finish
+
+    await finish(db, run, None, None)
+
+
+async def _publish_specialist_chat_status(run: AgentRun) -> None:
+    """Wake viewers of this child so they reload the authorized transcript."""
+    if run.conversation_id is None:
+        return
+    if run.status == "completed":
+        chunk = ChatStreamChunk(type="done", run_status=run.status)
+    elif run.status == "cancelled":
+        chunk = ChatStreamChunk(type="cancelled", run_status=run.status)
+    elif run.status in TERMINAL_AGENT_RUN_STATUSES:
+        chunk = ChatStreamChunk(type="error", run_status=run.status)
+    else:
+        chunk = ChatStreamChunk(type="run_status", run_status=run.status)
+    await publish_chat_run_event(run.conversation_id, run.id, chunk.type, run.status, chunk)
+
+
+async def _commit_early_failure(db: AsyncSession, run: AgentRun, *, specialist: bool) -> None:
+    if specialist:
+        await _fail_specialist_turn(db, run)
+    await db.commit()
+    if specialist:
+        await _publish_specialist_chat_status(run)
 
 
 async def _publish_sync_result(run_id: str, result: dict) -> None:
@@ -141,45 +171,6 @@ async def _load_run_as(
     )
 
 
-async def _generate_conversation_title(
-    db,
-    conversation: Conversation,
-    user_message: str,
-) -> str | None:
-    from src.services.llm import LLMMessage, get_llm_client
-
-    try:
-        llm_client = await get_llm_client(db)
-        response = await llm_client.complete(
-            messages=[
-                LLMMessage(
-                    role="system",
-                    content=(
-                        "Generate a very short, concise title (3-6 words max) for a "
-                        "conversation that starts with the following message. "
-                        "Respond with ONLY the title, no quotes or punctuation at the end."
-                    ),
-                ),
-                LLMMessage(role="user", content=user_message),
-            ],
-            max_tokens=1024,
-        )
-
-        if response.content:
-            title = response.content.strip().strip('"\'')
-            if len(title) > 100:
-                title = title[:97] + "..."
-            return title
-    except Exception as exc:
-        logger.warning(
-            "Failed to generate title for conversation %s: %s",
-            conversation.id,
-            exc,
-        )
-
-    return None
-
-
 class AgentRunConsumer:
     def __init__(self):
         self._session_factory = get_session_factory()
@@ -208,6 +199,8 @@ class AgentRunConsumer:
         agent_run: AgentRun | None = None
         agent: Agent | None = None
         executor = None
+        specialist_turn: SpecialistTurn | None = None
+        is_specialist = False
         acting: ActingUser | None = None
         runtime_caller: Caller | None = None
         agent_execution_mode: AgentExecutionMode | None = None
@@ -241,13 +234,20 @@ class AgentRunConsumer:
                     return
                 if context is None:
                     raise RuntimeError(f"Queued agent run {run_id} has no dispatch")
+                # The old and new specialist admissions share one relational
+                # authority check. Ordinary runs can also have conversation IDs.
+                from src.services.specialist_threads import SPECIALIST_THREAD_TRIGGER, is_specialist_thread
+
+                is_specialist = agent_run.trigger_type in {SPECIALIST_THREAD_TRIGGER, "specialist_lab"}
+                if is_specialist and not await is_specialist_thread(db, agent_run.conversation_id):
+                    raise ValueError("Specialist thread is unavailable")
                 loaded_actor = await _load_acting_user(db, agent_run.acting_user_id)
                 if loaded_actor is None:
                     logger.info("Agent run %s: its persisted actor is unavailable", run_id)
                     agent_run.status = "failed"
                     agent_run.error = ACTING_USER_UNAVAILABLE_ERROR
                     agent_run.completed_at = datetime.now(timezone.utc)
-                    await db.commit()
+                    await _commit_early_failure(db, agent_run, specialist=is_specialist)
                     if sync:
                         await _publish_sync_result(
                             run_id,
@@ -260,8 +260,15 @@ class AgentRunConsumer:
                     return
                 acting = loaded_actor
 
+                is_addressed = agent_run.trigger_type == ADDRESSED_TRIGGER
+                thread_job = is_addressed and agent_run.trigger_source == "thread.job"
+                if is_addressed and not thread_job:
+                    # An older API may have queued this turn with connector authority.
+                    # The verified actor is already durable, including on continuations.
+                    agent_run.run_user_id = agent_run.acting_user_id
+                    agent_run.permission_workflow_id = None
                 is_chat_trigger = trigger_type == "chat" or context.get("trigger_type") == "chat"
-                if is_chat_trigger:
+                if (is_chat_trigger or is_addressed) and not is_specialist and not thread_job:
                     agent_execution_mode = await AIBehaviorService(
                         db
                     ).resolve_agent_run_execution_mode(agent_run)
@@ -272,17 +279,18 @@ class AgentRunConsumer:
                     await db.commit()
                     if agent_run.conversation_id is None:
                         raise ValueError(f"Chat run {run_id} is missing conversation_id")
-                    await publish_chat_run_event(
-                        conversation_id=agent_run.conversation_id,
-                        run_id=run_id,
-                        kind="run_status",
-                        status="running",
-                        payload=ChatStreamChunk(
-                            type="run_status",
-                            conversation_id=str(agent_run.conversation_id),
-                            run_status="running",
-                        ),
-                    )
+                    if not is_addressed:
+                        await publish_chat_run_event(
+                            conversation_id=agent_run.conversation_id,
+                            run_id=run_id,
+                            kind="run_status",
+                            status="running",
+                            payload=ChatStreamChunk(
+                                type="run_status",
+                                conversation_id=str(agent_run.conversation_id),
+                                run_status="running",
+                            ),
+                        )
                     runtime_principal = await load_runtime_principal(
                         db,
                         {
@@ -295,6 +303,16 @@ class AgentRunConsumer:
                     chat_caller = await load_caller(db, runtime_principal)
                     if chat_caller.ctx is None:
                         raise ValueError("Chat run caller is unavailable")
+                    if agent_run.trigger_source == "chat.routine":
+                        from src.services.chat_routines import authorize_scheduled_turn
+
+                        await authorize_scheduled_turn(db, agent_run)
+                    allow_input_request = False
+                    if is_addressed:
+                        from src.services.agent_intake import prepare_addressed_turn
+
+                        allow_input_request = await prepare_addressed_turn(db, agent_run, chat_caller)
+                        await db.commit()
                     await publish_agent_run_update(agent_run, "Unknown")
                     await self._process_chat_run(
                         run_id=run_id,
@@ -306,6 +324,7 @@ class AgentRunConsumer:
                         start_time=start_time,
                         terminal_budget=terminal_budget,
                         agent_execution_mode=agent_execution_mode,
+                        allow_input_request=allow_input_request,
                     )
                     return
 
@@ -314,7 +333,7 @@ class AgentRunConsumer:
                     agent_run.status = "failed"
                     agent_run.error = "Agent id missing"
                     agent_run.completed_at = datetime.now(timezone.utc)
-                    await db.commit()
+                    await _commit_early_failure(db, agent_run, specialist=is_specialist)
                     if sync:
                         await _publish_sync_result(
                             run_id,
@@ -341,7 +360,7 @@ class AgentRunConsumer:
                     agent_run.status = "failed"
                     agent_run.error = "Agent no longer exists"
                     agent_run.completed_at = datetime.now(timezone.utc)
-                    await db.commit()
+                    await _commit_early_failure(db, agent_run, specialist=is_specialist)
                     if sync:
                         await _publish_sync_result(
                             run_id,
@@ -366,7 +385,7 @@ class AgentRunConsumer:
                         agent_run.status = "failed"
                         agent_run.error = RUN_AS_INACTIVE_ERROR
                         agent_run.completed_at = datetime.now(timezone.utc)
-                        await db.commit()
+                        await _commit_early_failure(db, agent_run, specialist=is_specialist)
                         if sync:
                             await _publish_sync_result(
                                 run_id,
@@ -399,6 +418,21 @@ class AgentRunConsumer:
                 if runtime_caller.ctx is None:
                     raise ValueError("Agent run caller is unavailable")
 
+                thread_context = None
+                if thread_job:
+                    from src.services.agent_intake import job_thread_context
+
+                    thread_context = await job_thread_context(db, agent_run, runtime_caller)
+
+                if is_specialist:
+                    from src.services.specialist_threads import prepare_turn
+
+                    specialist_turn = await prepare_turn(db, agent_run.id)
+                    if specialist_turn is None:
+                        raise ValueError("Specialist thread is unavailable")
+
+            if is_specialist:
+                await _publish_specialist_chat_status(agent_run)
             await publish_agent_run_update(agent_run, agent.name if agent else "Unknown")
 
             # Run the agent with timeout (Layer 1: hard safety net)
@@ -428,6 +462,8 @@ class AgentRunConsumer:
                     run_as=run_as,
                     acting=acting,
                     agent_execution_mode=agent_execution_mode,
+                    specialist_turn=specialist_turn,
+                    thread_context=thread_context,
                 ))
 
                 # Cancel watcher: polls Redis flag, force-cancels task if stuck
@@ -474,9 +510,11 @@ class AgentRunConsumer:
             # Update run record and flush buffered steps (brief DB session)
             duration_ms = int((time.time() - start_time) * 1000)
 
+            from src.services.events import QueuedDeliveries
+
             async def _write_result(
                 db: AsyncSession,
-            ) -> tuple[AgentRun, WorkDispatch | None] | None:
+            ) -> tuple[AgentRun, WorkDispatch | None, QueuedDeliveries] | None:
                 # Re-fetch the AgentRun in this session to update it, but only
                 # if it is still live. A scheduler may have already terminalized
                 # the row; in that case we must not overwrite the final status.
@@ -491,11 +529,17 @@ class AgentRunConsumer:
                     # An earlier attempt committed; only its acknowledgement
                     # was lost. Its summary dispatch, if any, is the
                     # reconciler's to hand off.
-                    return run_obj, None
+                    return run_obj, None, QueuedDeliveries()
                 consumer_applied_result = False
                 # A cancel requested after the executor finished does not
                 # undo the outcome it produced; the chat writer does the same.
                 if run_obj.status in ("running", "cancelling"):
+                    if thread_job and run_result.get("status", "completed") == "completed":
+                        from src.services.agent_intake import revalidate_addressed_run
+
+                        # Runtime credentials expire when the terminal status is written.
+                        assert runtime_caller is not None
+                        await revalidate_addressed_run(db, run_obj, runtime_caller)
                     run_obj.status = run_result.get("status", "completed")
                     run_obj.output = (
                         run_result.get("output")
@@ -534,13 +578,25 @@ class AgentRunConsumer:
                 # it is never stranded; failures and cancellations are not
                 # summarized (the UI offers regenerate from any state).
                 summary = None
-                if consumer_applied_result and run_obj.status == "completed":
+                deliveries = QueuedDeliveries()
+                if consumer_applied_result and thread_job and run_obj.status == "completed":
+                    from src.services.agent_intake import finish_thread_job
+
+                    deliveries = await finish_thread_job(db, run_obj)
+                if consumer_applied_result and specialist_turn is not None:
+                    from src.services.specialist_threads import finish
+
+                    await finish(
+                        db, run_obj, specialist_turn if run_obj.status == "completed" else None,
+                        run_result.get("native_conversation") if run_obj.status == "completed" else None,
+                    )
+                if consumer_applied_result and run_obj.status == "completed" and specialist_turn is None:
                     from src.services.execution.summary_dispatch import stage_summary
 
                     summary = await stage_summary(db, run_obj.id)
 
                 await db.commit()
-                return run_obj, summary
+                return run_obj, summary, deliveries
 
             written = await run_with_database_retry(
                 self._session_factory,
@@ -551,7 +607,12 @@ class AgentRunConsumer:
             if written is None:
                 logger.info(f"Agent run {run_id}: final update skipped because row disappeared")
                 return
-            agent_run, summary = written
+            agent_run, summary, deliveries = written
+            await deliveries.hand_off()
+            if thread_job:
+                from src.services.execution.agent_run_dispatch import hand_off_agent_run
+
+                await hand_off_agent_run()
 
             # Clean up Redis Stream now that steps are committed to DB. Its TTL
             # bounds the leak if this best-effort delete cannot reach Redis.
@@ -562,6 +623,8 @@ class AgentRunConsumer:
                 # Stream cleanup is best-effort; write-time TTL bounds a leak.
                 logger.debug(f"failed to delete agent_run steps stream for {run_id}: {e}")
 
+            if is_specialist:
+                await _publish_specialist_chat_status(agent_run)
             await publish_agent_run_update(agent_run, agent.name)
 
             from src.services.execution.summary_dispatch import hand_off_summary
@@ -622,6 +685,8 @@ class AgentRunConsumer:
                         "cancelled" if run_obj.status == "cancelling" else "failed"
                     )
                     run_obj.error = failure_error
+                    if is_specialist:
+                        await _fail_specialist_turn(db, run_obj)
                     run_obj.duration_ms = int((time.time() - start_time) * 1000)
                     run_obj.completed_at = datetime.now(timezone.utc)
                 else:
@@ -732,6 +797,8 @@ class AgentRunConsumer:
 
             if terminal_outcome_available:
                 try:
+                    if is_specialist and agent_run is not None:
+                        await _publish_specialist_chat_status(agent_run)
                     await publish_agent_run_update(
                         agent_run, agent.name if agent else "Unknown"
                     )
@@ -762,8 +829,10 @@ class AgentRunConsumer:
         start_time: float,
         terminal_budget: RetryBudget,
         agent_execution_mode: AgentExecutionMode = "delegated",
+        allow_input_request: bool = False,
     ) -> None:
         input_data = context.get("input") or {}
+        addressed = agent_run.trigger_type == ADDRESSED_TRIGGER
         conversation_id_raw = (
             input_data.get("conversation_id")
             or context.get("conversation_id")
@@ -811,6 +880,13 @@ class AgentRunConsumer:
         if conversation is None:
             raise ValueError(f"Conversation {conversation_id} not found")
 
+        scheduled = agent_run.trigger_source == "chat.routine"
+        if scheduled and (
+            not conversation.is_active or conversation.user_id != agent_run.run_user_id
+            or conversation.channel != "chat" or conversation.agent_id != agent_run.agent_id
+            or input_data.get("agent_id")
+        ):
+            raise ValueError("Scheduled chat is no longer available.")
         chat_agent = conversation.agent or agent
         if chat_agent is None and agent_run.agent_id is not None:
             async with self._session_factory() as db:
@@ -873,21 +949,29 @@ class AgentRunConsumer:
                             conversation,
                             user_message,
                             stream=True,
+                            addressed=addressed,
+                            allow_input_request=allow_input_request,
+                            input_answer=addressed and bool(input_data.get("input_request_id")),
+                            enable_routing=not addressed and not scheduled,
+                            scheduled=scheduled,
+                            routine_timezone=(agent_run.input or {}).get("routine_timezone"),
                             local_id=local_id,
                             caller=caller,
                             attachment_ids=attachment_ids or None,
                             model_profile_id=model_profile_id,
                             user_message_id=persisted_user_message_id,
+                            chat_run_id=agent_run.id,
                             run_user_id=agent_run.run_user_id,
                             agent_execution_mode=agent_execution_mode,
                         ):
-                            await publish_chat_run_event(
-                                conversation_id=conversation.id,
-                                run_id=run_id,
-                                kind=chunk.type,
-                                status=_chat_chunk_status(chunk.type),
-                                payload=chunk,
-                            )
+                            if not addressed:
+                                await publish_chat_run_event(
+                                    conversation_id=conversation.id,
+                                    run_id=run_id,
+                                    kind=chunk.type,
+                                    status=_chat_chunk_status(chunk.type),
+                                    payload=chunk,
+                                )
 
                             if (
                                 chunk.type == "message_start"
@@ -936,7 +1020,10 @@ class AgentRunConsumer:
                 else:
                     output = {"text": final_content, "partial": True}
 
-                async def _write_terminal(db: AsyncSession) -> AgentRun | None:
+                from src.services.events import QueuedDeliveries
+
+                async def _write_terminal(db: AsyncSession) -> tuple[AgentRun, QueuedDeliveries] | None:
+                    deliveries = QueuedDeliveries()
                     run_obj = await db.get(
                         AgentRun,
                         UUID(run_id),
@@ -945,6 +1032,10 @@ class AgentRunConsumer:
                     if run_obj is None:
                         return None
                     if run_obj.status in {"running", "cancelling"}:
+                        if addressed and terminal_status == "completed":
+                            from src.services.agent_intake import revalidate_addressed_run
+
+                            await revalidate_addressed_run(db, run_obj, caller)
                         run_obj.status = terminal_status
                         run_obj.output = output
                         run_obj.iterations_used = iterations_used
@@ -959,6 +1050,12 @@ class AgentRunConsumer:
                                 **(run_obj.run_metadata or {}),
                                 "failover_path": json.dumps(executor._active_failover_path),
                             }
+                        if addressed and terminal_status == "completed" and not final_incomplete:
+                            from src.services.agent_intake import stage_addressed_result
+
+                            deliveries = await stage_addressed_result(
+                                db, run_obj, reply=final_content, question=executor.input_question,
+                            )
                         await db.commit()
                     else:
                         logger.info(
@@ -966,7 +1063,7 @@ class AgentRunConsumer:
                             run_id,
                             run_obj.status,
                         )
-                    return run_obj
+                    return run_obj, deliveries
 
                 written = await run_with_database_retry(
                     self._session_factory,
@@ -980,30 +1077,28 @@ class AgentRunConsumer:
                         run_id,
                     )
                     return
-                agent_run_ref = written
+                agent_run_ref, deliveries = written
+                await deliveries.hand_off()
+                if addressed:
+                    from src.services.execution.agent_run_dispatch import hand_off_agent_run
+
+                    await hand_off_agent_run()
 
                 await publish_agent_run_update(
                     agent_run_ref,
                     chat_agent.name if chat_agent else "Unknown",
                 )
 
-                if terminal_status == "completed" and conversation.title is None:
-                    title = None
-                    async with self._session_factory() as db:
-                        conv = await db.get(
-                            Conversation,
-                            conversation.id,
-                            with_for_update={"of": Conversation},
-                        )
-                        if conv is not None and conv.title is None:
-                            title = await _generate_conversation_title(
-                                db,
-                                conv,
-                                user_message,
-                            )
-                            if title:
-                                conv.title = title
-                                await db.commit()
+                if not addressed and terminal_status == "completed" and conversation.title is None:
+                    from src.services.chat_presentation import generate_title
+
+                    try:
+                        async with self._session_factory() as db:
+                            title = await generate_title(db, conversation.id, user_message)
+                            await db.commit()
+                    except Exception:
+                        logger.warning("Could not title Chat conversation %s", conversation.id)
+                        title = None
                     if title:
                         await publish_chat_run_event(
                             conversation_id=conversation.id,
@@ -1197,6 +1292,10 @@ class AgentRunConsumer:
         """Update EventDelivery status after agent run completes."""
         from src.models.enums import EventDeliveryStatus
         from src.repositories.events import EventDeliveryRepository
+        from src.services.events.processor import (
+            finalize_event_delivery,
+            notify_event_delivery_after_commit,
+        )
 
         try:
             # Map agent run status to delivery status
@@ -1215,9 +1314,8 @@ class AgentRunConsumer:
             if delivery is None:
                 return
 
-            # Update parent event status
-            await delivery_repo.update_event_status(delivery.event_id)
-
+            await finalize_event_delivery(db, delivery)
             await db.commit()
+            await notify_event_delivery_after_commit(db, delivery)
         except Exception:
             logger.exception(f"Failed to update event delivery {event_delivery_id}")

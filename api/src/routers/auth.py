@@ -15,6 +15,7 @@ Key Features:
 """
 
 import logging
+import secrets
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Annotated, NoReturn
@@ -61,6 +62,7 @@ from src.models.contracts.passkeys import (
 )
 from src.config import get_settings
 from src.core.auth import CurrentActiveUser, get_original_human_user
+from src.core.client_address import client_address
 from src.core.db_deps import DbSession
 from src.core.log_safety import log_safe
 from src.core.principal import UserPrincipal
@@ -98,7 +100,10 @@ from src.core.security import (
 )
 from src.repositories.users import UserRepository
 from src.services.user_provisioning import ensure_user_provisioned
-from shared.auth_cookies import clear_auth_cookies, clear_frame_transport_cookies, set_auth_cookies, set_frame_transport_cookies
+from shared.auth_cookies import (
+    clear_auth_cookies, clear_frame_transport_cookies, set_auth_cookies,
+    set_frame_transport_cookies, set_trusted_device_cookie, trusted_device_cookie_name,
+)
 from shared.human_sessions import (
     HumanSessionUnavailable,
     has_live_refresh_token_jti,
@@ -108,6 +113,21 @@ from shared.human_sessions import (
     rotate_human_session,
 )
 from shared.identities import is_identity, refuse_identity_sign_in
+from shared.magic_login import (
+    MagicLoginUnavailable,
+    get_magic_login_settings,
+    is_magic_login_enabled,
+    read_magic_login_presentation,
+    redeem_magic_login,
+    save_magic_login_settings,
+)
+from shared.models import (
+    MagicLoginPresentation,
+    MagicLoginRedeemRequest,
+    MagicLoginRedeemResponse,
+    MagicLoginSettings,
+    MagicLoginSettingsUpdate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -346,11 +366,11 @@ async def login(
 
     # User has MFA - check for trusted device
     if request:
-        user_agent = request.headers.get("user-agent", "")
-        fingerprint = MFAService.generate_device_fingerprint(user_agent)
-        client_ip = request.client.host if request.client else None
+        proof = request.cookies.get(trusted_device_cookie_name(user.id))
+        fingerprint = MFAService.trusted_device_fingerprint(proof)
+        client_ip = client_address(request)
 
-        if await mfa_service.is_device_trusted(user.id, fingerprint, client_ip):
+        if fingerprint and await mfa_service.is_device_trusted(user.id, fingerprint, client_ip):
             # Trusted device - skip MFA verification
             logger.info(
                 f"Trusted device login for user: {user.email}",
@@ -661,7 +681,7 @@ async def verify_mfa_login(
 
     if is_recovery:
         # Verify recovery code
-        client_ip = request.client.host if request and request.client else None
+        client_ip = client_address(request) if request else None
         if not await mfa_service.verify_recovery_code(user.id, mfa_request.code, client_ip):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -676,10 +696,11 @@ async def verify_mfa_login(
             )
 
     # Optionally trust this device
-    if mfa_request.trust_device and request:
-        user_agent = request.headers.get("user-agent", "")
-        fingerprint = MFAService.generate_device_fingerprint(user_agent)
-        client_ip = request.client.host if request.client else None
+    if mfa_request.trust_device and request and response:
+        proof = secrets.token_urlsafe(32)
+        fingerprint = MFAService.trusted_device_fingerprint(proof)
+        assert fingerprint is not None
+        client_ip = client_address(request)
 
         await mfa_service.create_trusted_device(
             user_id=user.id,
@@ -687,6 +708,7 @@ async def verify_mfa_login(
             device_name=mfa_request.device_name,
             ip_address=client_ip,
         )
+        set_trusted_device_cookie(response, user.id, proof)
 
     await db.commit()
 
@@ -1062,11 +1084,12 @@ async def refresh_frame_signin(
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_info(
     current_user: CurrentActiveUser,
+    db: DbSession,
 ) -> UserResponse:
     """
     Get current authenticated user information.
 
-    Returns user info including type, organization, and roles from the JWT token.
+    Returns user info, including directly assigned and included roles.
 
     Args:
         current_user: Current authenticated user (from JWT)
@@ -1074,6 +1097,14 @@ async def get_current_user_info(
     Returns:
         User information with roles
     """
+    from shared.role_membership import effective_role_memberships
+
+    roles = current_user.roles
+    if not current_user.embed:
+        _, effective_names = await effective_role_memberships(
+            db, current_user.user_id
+        )
+        roles = list(dict.fromkeys([*roles, *effective_names]))
     return UserResponse(
         id=str(current_user.user_id),
         email=current_user.email,
@@ -1082,7 +1113,7 @@ async def get_current_user_info(
         is_superuser=current_user.is_superuser,
         is_verified=current_user.is_verified,
         organization_id=str(current_user.organization_id) if current_user.organization_id else None,
-        roles=current_user.roles,
+        roles=roles,
     )
 
 
@@ -2008,3 +2039,64 @@ async def register_from_invite_passkey_verify(
         access_token=login.access_token or "",
         refresh_token=login.refresh_token or "",
     )
+
+
+@router.get("/magic-link/settings")
+async def get_magic_login_admin_settings(user: CurrentActiveUser, db: DbSession) -> MagicLoginSettings:
+    if not user.is_platform_admin or user.auth_session_id is None or is_browser_impersonation(user):
+        raise HTTPException(status_code=403, detail="Platform admin sign-in required")
+    return await get_magic_login_settings(db)
+
+
+@router.put("/magic-link/settings")
+async def update_magic_login_admin_settings(
+    body: MagicLoginSettingsUpdate, user: CurrentActiveUser, db: DbSession,
+) -> MagicLoginSettings:
+    before = await get_magic_login_admin_settings(user, db)
+    if body.enabled and before.unavailable_reason is not None:
+        raise HTTPException(status_code=409, detail=before.unavailable_reason)
+    await save_magic_login_settings(db, body.enabled, user.email)
+    await emit_audit(
+        db,
+        "settings.magic_login.update",
+        resource_type="system_config",
+        details={"before": {"enabled": before.enabled}, "after": {"enabled": body.enabled}},
+    )
+    await db.commit()
+    return MagicLoginSettings(enabled=body.enabled, unavailable_reason=before.unavailable_reason)
+
+
+@router.post("/magic-link/presentation")
+async def magic_login_presentation(
+    body: MagicLoginRedeemRequest, request: Request, response: Response, db: DbSession,
+) -> MagicLoginPresentation:
+    if not await is_magic_login_enabled(db):
+        raise HTTPException(404)
+    if request.headers.get("origin") != get_settings().public_url.rstrip("/"):
+        raise HTTPException(403, "Sign-in link is unavailable")
+    await auth_limiter.check("magic_login_presentation", get_client_ip(request))
+    response.headers["Cache-Control"] = "no-store"
+    return await read_magic_login_presentation(db, body.token.get_secret_value())
+
+
+@router.post("/magic-link/redeem")
+async def redeem_magic_login_link(
+    body: MagicLoginRedeemRequest, request: Request, response: Response, db: DbSession,
+) -> MagicLoginRedeemResponse:
+    if not await is_magic_login_enabled(db):
+        raise HTTPException(404)
+    if (
+        request.headers.get("origin") != get_settings().public_url.rstrip("/")
+        or IMPERSONATION_COOKIE_NAME in request.cookies
+    ):
+        raise HTTPException(403, "Sign-in link is unavailable")
+    await auth_limiter.check("magic_login_redeem", get_client_ip(request))
+    try:
+        tokens, path, user = await redeem_magic_login(db, body.token.get_secret_value())
+    except (MagicLoginUnavailable, HumanSessionUnavailable):
+        raise HTTPException(401, "Sign-in link is unavailable") from None
+    await db.commit()
+    set_auth_cookies(response, tokens.access_token, tokens.refresh_token)
+    response.headers["Cache-Control"] = "no-store"
+    await emit_user_signed_in(UserPublic.model_validate(user), method="magic_link")
+    return MagicLoginRedeemResponse(redirect_path=path)

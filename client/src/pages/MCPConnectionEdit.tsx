@@ -1,21 +1,27 @@
+import { ConnectionPrompt } from "@/components/connections/PersonalConnections";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { ConnectionToolCatalog } from "./mcp/components/ConnectionToolCatalog";
+import { ConnectionFieldOverrides } from "@/components/connections/ConnectionFieldOverrides";
+import {
+	AssertionSourceSelector,
+	type AssertionSource,
+} from "./mcp/components/AssertionSourceSelector";
 import {
 	PageScrollArea,
 	PageWorkspace,
 } from "@/components/layout/PageWorkspace";
 /**
- * MCPConnectionEdit — per-org connection edit (mockup §5).
+ * Manage the template’s personal client or an organization connection.
  *
  * Panels:
- *   - OAuth credentials (this org)            — client_id + client_secret
+ *   - OAuth Credentials            — client_id + client_secret
  *   - Optional URL overrides                  — server_url_override
  *   - Availability                            — chat / autonomous flags
  *   - Shared service connection               — connect / reconnect / disconnect
  *   - Tool catalog                            — admin enable/disable per tool
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Eye, EyeOff, Loader2, Trash2 } from "lucide-react";
@@ -46,11 +52,29 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+	Select,
+	SelectContent,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { $api, apiClient } from "@/lib/api-client";
+import type { components } from "@/lib/v1";
 import { useOrganizations } from "@/hooks/useOrganizations";
 import { useOrganizationName } from "@/hooks/useOrganizationName";
 import { toast } from "sonner";
+
+function formatRenewalAttempt(value: string | null | undefined) {
+	if (!value) return null;
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return value;
+	return new Intl.DateTimeFormat(undefined, {
+		dateStyle: "medium",
+		timeStyle: "short",
+	}).format(date);
+}
 
 export function MCPConnectionEdit() {
 	const { serverId, connectionId } = useParams<{
@@ -134,7 +158,26 @@ export function MCPConnectionEdit() {
 	const [setNewSecret, setSetNewSecret] = useState(false);
 	const [clientSecret, setClientSecret] = useState("");
 	const [showSecret, setShowSecret] = useState(false);
+	const [clientAuthentication, setClientAuthentication] = useState<
+		"client_secret" | "workload_jwt"
+	>("client_secret");
+	const [assertionSourceId, setAssertionSourceId] = useState<string | null>(
+		null,
+	);
+	const [assertionSource, setAssertionSource] =
+		useState<AssertionSource | null>(null);
+	const sourceEligibilityKey = useRef<string | null>(null);
+	const handleResolvedAssertionSource = useCallback(
+		(source: AssertionSource) => {
+			setAssertionSource(source);
+		},
+		[],
+	);
 	const [serverUrlOverride, setServerUrlOverride] = useState("");
+	const [connectionFieldOverrides, setConnectionFieldOverrides] = useState<
+		Record<string, string>
+	>({});
+	const [usePersonal, setUsePersonal] = useState(true);
 	const [availableInChat, setAvailableInChat] = useState(false);
 	const [availableToAutonomous, setAvailableToAutonomous] = useState(false);
 	const [toolEnabledMap, setToolEnabledMap] = useState<
@@ -170,18 +213,38 @@ export function MCPConnectionEdit() {
 			setClientSecret("");
 			setShowSecret(false);
 			setSaveError(null);
+			const sourceId = connection.assertion_source_id ?? null;
+			setClientAuthentication(
+				sourceId ? "workload_jwt" : "client_secret",
+			);
+			setAssertionSourceId(sourceId);
+			setAssertionSource(null);
 			setClientId(connection.client_id);
 			setServerUrlOverride(connection.server_url_override ?? "");
+			setConnectionFieldOverrides(
+				connection.connection_field_overrides ?? {},
+			);
+			setUsePersonal(connection.use_personal_connections);
 			setAvailableInChat(connection.available_in_chat);
 			setAvailableToAutonomous(connection.available_to_autonomous);
-			const map: Record<string, boolean> = {};
-			for (const t of connection.tools ?? []) {
-				map[t.id] = t.enabled;
-			}
-			setToolEnabledMap(map);
+			// Only explicit edits override the catalog returned by the server.
+			setToolEnabledMap({});
 		}, 0);
 		return () => clearTimeout(timeoutId);
 	}, [connection]);
+
+	useEffect(() => {
+		if (!connection || clientAuthentication !== "workload_jwt") return;
+		const nextKey = `${serverId ?? ""}\u0000${connection.organization_id}\u0000${serverUrlOverride}`;
+		if (
+			sourceEligibilityKey.current !== null &&
+			sourceEligibilityKey.current !== nextKey
+		) {
+			setAssertionSource(null);
+			setAssertionSourceId(null);
+		}
+		sourceEligibilityKey.current = nextKey;
+	}, [clientAuthentication, connection, serverId, serverUrlOverride]);
 
 	if ((isLoading && !connection) || (serverLoading && !server)) {
 		return (
@@ -243,32 +306,78 @@ export function MCPConnectionEdit() {
 		);
 	}
 
+	const isPersonalCatalog = connection.organization_id === null;
+	const isTemplateManagedCatalog =
+		isPersonalCatalog &&
+		server.public_client_id != null &&
+		connection.client_id === server.public_client_id;
+
 	const handleSave = async () => {
 		if (mutationBusy.current) return;
 		mutationBusy.current = true;
 		setIsSaving(true);
 		setSaveError(null);
 		try {
-			const body: Record<string, unknown> = {
-				client_id: clientId,
-				server_url_override: serverUrlOverride || null,
-				available_in_chat: availableInChat,
-				available_to_autonomous: availableToAutonomous,
-			};
-			if (setNewSecret && clientSecret) {
+			const savedAssertionSourceId =
+				connection.assertion_source_id ?? null;
+			const switchingToClientSecret =
+				clientAuthentication === "client_secret" &&
+				savedAssertionSourceId !== null;
+			let connectionClientId = clientId;
+			if (clientAuthentication === "workload_jwt") {
+				if (!assertionSource) {
+					throw new Error(
+						"Select an available identity source before verifying and saving.",
+					);
+				}
+				connectionClientId = assertionSource.client_id;
+			}
+			if (switchingToClientSecret && (!setNewSecret || !clientSecret)) {
+				throw new Error(
+					"Enter a new client secret before switching from Workload JWT.",
+				);
+			}
+			const body: components["schemas"]["MCPConnectionUpdateRequest"] =
+				isPersonalCatalog
+					? {
+							client_id: connectionClientId,
+							...(setNewSecret &&
+								clientSecret && {
+									client_secret: clientSecret,
+								}),
+						}
+					: {
+							client_id: connectionClientId,
+							server_url_override: serverUrlOverride || null,
+							available_in_chat:
+								server.allow_personal_connections && usePersonal
+									? false
+									: availableInChat,
+							...(usePersonal !==
+								connection.use_personal_connections && {
+								use_personal_connections: usePersonal,
+							}),
+							available_to_autonomous: availableToAutonomous,
+							connection_field_overrides:
+								connectionFieldOverrides,
+						};
+			if (
+				!isPersonalCatalog &&
+				assertionSourceId !== savedAssertionSourceId
+			) {
+				body.assertion_source_id = assertionSourceId;
+			}
+			if (!isPersonalCatalog && setNewSecret && clientSecret) {
 				body.client_secret = clientSecret;
 			}
 
-			await updateConnection.mutateAsync({
-				params: { path: { connection_id: connection.id } },
-				body,
-			});
+			if (!isTemplateManagedCatalog) {
+				await updateConnection.mutateAsync({
+					params: { path: { connection_id: connection.id } },
+					body,
+				});
+			}
 
-			// Persist any per-tool enabled toggles. handleSave originally
-			// only saved connection-level fields; tool checkboxes were
-			// collected into toolEnabledMap but never sent to the API. Issue
-			// PATCHes for each tool whose enabled value diverges from the
-			// last-fetched server state.
 			const toolPatches: Promise<unknown>[] = [];
 			for (const tool of connection.tools ?? []) {
 				const desired = toolEnabledMap[tool.id];
@@ -297,6 +406,8 @@ export function MCPConnectionEdit() {
 			}
 			if (toolPatches.length > 0) {
 				const results = await Promise.allSettled(toolPatches);
+				if (results.every((result) => result.status === "fulfilled"))
+					setToolEnabledMap({});
 				const failed = results.filter((r) => r.status === "rejected");
 				if (failed.length > 0) {
 					setSaveError(
@@ -308,7 +419,11 @@ export function MCPConnectionEdit() {
 					);
 				}
 			} else {
-				toast.success("Connection saved");
+				toast.success(
+					clientAuthentication === "workload_jwt"
+						? "Workload JWT verified and saved"
+						: "Connection saved",
+				);
 			}
 
 			queryClient.invalidateQueries({
@@ -338,8 +453,12 @@ export function MCPConnectionEdit() {
 		setCatalogError(null);
 		try {
 			const result = await refreshTools.mutateAsync({
-				params: { path: { connection_id: connection.id } },
+				params: {
+					path: { connection_id: connection.id },
+					...(personalCatalog ? { query: { personal: true } } : {}),
+				},
 			});
+			setToolEnabledMap({});
 			toast.success(
 				`Catalog refreshed — ${result.enabled} enabled / ${result.total} total`,
 			);
@@ -384,8 +503,27 @@ export function MCPConnectionEdit() {
 	};
 
 	const isConnected = !!connection.service_oauth_token_id;
+	const personalCatalog =
+		isPersonalCatalog ||
+		(!isConnected &&
+			connection.use_personal_connections &&
+			server.allow_personal_connections &&
+			server.oauth_flow_type === "authorization_code");
 	const isClientCredentials = server.oauth_flow_type === "client_credentials";
-
+	const isUsingWorkloadJwt =
+		isClientCredentials && clientAuthentication === "workload_jwt";
+	const isPersistedWorkloadJwt = !!connection.assertion_source_id;
+	const renewalAttempt = formatRenewalAttempt(
+		connection.service_oauth_last_refresh_attempt,
+	);
+	const renewalNeedsAttention =
+		!!connection.service_oauth_refresh_error ||
+		["expired", "failed", "refresh_failed"].includes(
+			connection.service_oauth_status ?? "",
+		);
+	const credentialsNeedSetup =
+		connection.service_oauth_status === "disconnected" &&
+		connection.credentials_configured === false;
 	return (
 		<PageWorkspace className="max-w-5xl mx-auto">
 			{(connectionError || serverError) && (
@@ -420,7 +558,9 @@ export function MCPConnectionEdit() {
 					{server.name}
 				</Link>
 				<h1 className="font-display text-2xl font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-3xl">
-					{orgName} connection
+					{isPersonalCatalog
+						? "Personal Connections"
+						: `${orgName} connection`}
 				</h1>
 			</div>
 
@@ -429,278 +569,483 @@ export function MCPConnectionEdit() {
 					{/* OAuth credentials */}
 					<Card>
 						<CardContent className="py-6 space-y-4">
-							<h2 className="text-lg font-semibold">
-								OAuth credentials (this org)
-							</h2>
-							<p className="text-xs text-muted-foreground">
-								Register a confidential OAuth app in the vendor
-								with the redirect URL shown on the server
-								template, paste credentials here.
-							</p>
+							{isTemplateManagedCatalog ? (
+								<>
+									<h2 className="text-lg font-semibold">
+										Bifrost Client Identity
+									</h2>
+									<p className="text-sm text-muted-foreground">
+										People sign in with their own accounts.
+										Bifrost provides the OAuth client ID.
+									</p>
+								</>
+							) : (
+								<>
+									<h2 className="text-lg font-semibold">
+										Sign-In Details
+									</h2>
+									<p className="text-xs text-muted-foreground">
+										{isPersonalCatalog
+											? "Enter the OAuth client details for personal sign-in."
+											: isClientCredentials
+												? "Choose how this organization’s service connection authenticates."
+												: "Use the credentials from the vendor’s OAuth app for this organization."}
+									</p>
 
-							<div className="space-y-2">
-								<Label htmlFor="client_id">Client ID</Label>
-								<Input
-									id="client_id"
-									value={clientId}
-									onChange={(e) =>
-										setClientId(e.target.value)
-									}
-									className="min-h-11 font-mono"
-								/>
-							</div>
+									{isClientCredentials ? (
+										<div className="space-y-2">
+											<Label htmlFor="client_authentication">
+												Client Authentication
+											</Label>
+											<Select
+												value={clientAuthentication}
+												onValueChange={(value) => {
+													const next = value as
+														| "client_secret"
+														| "workload_jwt";
+													setClientAuthentication(
+														next,
+													);
+													setSaveError(null);
+													if (
+														next === "client_secret"
+													) {
+														setAssertionSourceId(
+															null,
+														);
+														setAssertionSource(
+															null,
+														);
+														setSetNewSecret(true);
+													} else {
+														setSetNewSecret(false);
+														setClientSecret("");
+													}
+												}}
+											>
+												<SelectTrigger
+													id="client_authentication"
+													className="min-h-11 w-full"
+												>
+													<SelectValue />
+												</SelectTrigger>
+												<SelectContent>
+													<SelectItem value="client_secret">
+														Client Secret
+													</SelectItem>
+													<SelectItem value="workload_jwt">
+														Workload JWT
+													</SelectItem>
+												</SelectContent>
+											</Select>
+										</div>
+									) : null}
 
-							<div className="space-y-2">
-								<div className="flex items-center gap-2">
-									<Switch
-										id="set_new_secret"
-										checked={setNewSecret}
-										onCheckedChange={(v) =>
-											setSetNewSecret(v === true)
-										}
-									/>
-									<Label
-										htmlFor="set_new_secret"
-										className="flex min-h-11 cursor-pointer items-center"
-									>
-										Set new client secret
-									</Label>
-								</div>
-								<p className="text-xs text-muted-foreground">
-									Existing secret is preserved unless this is
-									checked.
-								</p>
-							</div>
-
-							{setNewSecret && (
-								<div className="space-y-2">
-									<Label htmlFor="client_secret">
-										New client secret
-									</Label>
-									<div className="flex gap-2">
-										<Input
-											id="client_secret"
-											className="min-h-11 min-w-0 flex-1"
-											autoComplete="new-password"
-											type={
-												showSecret ? "text" : "password"
+									{isUsingWorkloadJwt ? (
+										<AssertionSourceSelector
+											mcpServerId={server.id}
+											organizationId={
+												connection.organization_id
 											}
-											value={clientSecret}
-											onChange={(e) =>
-												setClientSecret(e.target.value)
+											serverUrl={server.server_url}
+											serverUrlOverride={
+												serverUrlOverride || null
 											}
-											placeholder="••••••••••••••••"
+											workloadIdentityIncompatibility={
+												server.workload_identity_incompatibility
+											}
+											workloadIdentityTokenEndpoint={
+												server.workload_identity_token_endpoint
+											}
+											workloadIdentityScope={
+												server.workload_identity_scope
+											}
+											value={assertionSourceId}
+											onValueChange={(source) => {
+												setAssertionSource(source);
+												setAssertionSourceId(
+													source?.id ?? null,
+												);
+												if (source)
+													setClientId(
+														source.client_id,
+													);
+											}}
+											onSourceResolved={
+												handleResolvedAssertionSource
+											}
+											disabled={pagePending}
 										/>
-										<Button
-											type="button"
-											variant="outline"
-											size="icon"
-											className="min-h-11 min-w-11 shrink-0"
-											aria-label={
-												showSecret
-													? "Hide client secret"
-													: "Show client secret"
-											}
-											aria-controls="client_secret"
-											onClick={() =>
-												setShowSecret((s) => !s)
-											}
-										>
-											{showSecret ? (
-												<EyeOff className="h-4 w-4" />
+									) : (
+										<>
+											<div className="space-y-2">
+												<Label htmlFor="client_id">
+													Client ID
+												</Label>
+												<Input
+													id="client_id"
+													value={clientId}
+													onChange={(e) =>
+														setClientId(
+															e.target.value,
+														)
+													}
+													className="min-h-11 font-mono"
+												/>
+											</div>
+
+											{connection.token_endpoint_auth_method ===
+											"none" ? (
+												<p className="text-sm text-muted-foreground">
+													This public client uses PKCE
+													without a client secret.
+												</p>
 											) : (
-												<Eye className="h-4 w-4" />
+												<div className="space-y-2">
+													<div className="flex items-center gap-2">
+														<Switch
+															id="set_new_secret"
+															checked={
+																setNewSecret
+															}
+															onCheckedChange={(
+																v,
+															) =>
+																setSetNewSecret(
+																	v === true,
+																)
+															}
+														/>
+														<Label
+															htmlFor="set_new_secret"
+															className="flex min-h-11 cursor-pointer items-center"
+														>
+															Set new client
+															secret
+														</Label>
+													</div>
+													<p className="text-xs text-muted-foreground">
+														Existing secret is
+														preserved unless this is
+														checked.
+													</p>
+												</div>
 											)}
-										</Button>
-									</div>
-								</div>
+
+											{setNewSecret ? (
+												<div className="space-y-2">
+													<Label htmlFor="client_secret">
+														New client secret
+													</Label>
+													<div className="flex gap-2">
+														<Input
+															id="client_secret"
+															className="min-h-11 min-w-0 flex-1"
+															autoComplete="new-password"
+															type={
+																showSecret
+																	? "text"
+																	: "password"
+															}
+															value={clientSecret}
+															onChange={(e) =>
+																setClientSecret(
+																	e.target
+																		.value,
+																)
+															}
+															placeholder="••••••••••••••••"
+														/>
+														<Button
+															type="button"
+															variant="outline"
+															size="icon"
+															className="min-h-11 min-w-11 shrink-0"
+															aria-label={
+																showSecret
+																	? "Hide client secret"
+																	: "Show client secret"
+															}
+															aria-controls="client_secret"
+															onClick={() =>
+																setShowSecret(
+																	(s) => !s,
+																)
+															}
+														>
+															{showSecret ? (
+																<EyeOff className="h-4 w-4" />
+															) : (
+																<Eye className="h-4 w-4" />
+															)}
+														</Button>
+													</div>
+												</div>
+											) : null}
+										</>
+									)}
+								</>
 							)}
 						</CardContent>
 					</Card>
 
 					{/* Optional URL overrides */}
-					<Card>
-						<CardContent className="py-6 space-y-4">
-							<h2 className="text-lg font-semibold">
-								Optional URL overrides{" "}
-								<span className="text-sm font-normal text-muted-foreground">
-									(usually empty)
-								</span>
-							</h2>
-							<div className="space-y-2">
-								<Label htmlFor="server_url_override">
-									Server URL override
-								</Label>
-								<Input
-									id="server_url_override"
-									value={serverUrlOverride}
-									onChange={(e) =>
-										setServerUrlOverride(e.target.value)
-									}
-									placeholder={`(uses server template: ${server.server_url})`}
-									className="min-h-11 font-mono text-xs"
+					{!isPersonalCatalog && (
+						<Card>
+							<CardContent className="py-6 space-y-4">
+								<h2 className="text-lg font-semibold">
+									Optional URL overrides{" "}
+									<span className="text-sm font-normal text-muted-foreground">
+										(usually empty)
+									</span>
+								</h2>
+								<div className="space-y-2">
+									<Label htmlFor="server_url_override">
+										Server URL override
+									</Label>
+									<Input
+										id="server_url_override"
+										value={serverUrlOverride}
+										onChange={(e) =>
+											setServerUrlOverride(e.target.value)
+										}
+										placeholder={`(uses server template: ${server.server_url})`}
+										className="min-h-11 font-mono text-xs"
+									/>
+									<p className="text-xs text-muted-foreground">
+										Set this only if this org points at a
+										different vendor deployment than the
+										server template (e.g., regional /
+										sovereign cloud).
+									</p>
+								</div>
+								<ConnectionFieldOverrides
+									fields={server.connection_fields ?? []}
+									values={connectionFieldOverrides}
+									onChange={setConnectionFieldOverrides}
+									disabled={pagePending}
 								/>
-								<p className="text-xs text-muted-foreground">
-									Set this only if this org points at a
-									different vendor deployment than the server
-									template (e.g., regional / sovereign cloud).
-								</p>
-							</div>
-						</CardContent>
-					</Card>
+							</CardContent>
+						</Card>
+					)}
 
 					{/* Availability */}
-					<Card>
-						<CardContent className="py-6 space-y-4">
-							<h2 className="text-lg font-semibold">
-								Availability
-							</h2>
+					{!isPersonalCatalog && (
+						<Card>
+							<CardContent className="py-6 space-y-4">
+								<h2 className="text-lg font-semibold">
+									Availability
+								</h2>
 
-							<div className="flex items-start gap-3">
-								<Switch
-									id="available_in_chat"
-									checked={availableInChat}
-									onCheckedChange={(v) =>
-										setAvailableInChat(v === true)
-									}
-									className="mt-0.5"
-								/>
-								<div>
-									<Label
-										htmlFor="available_in_chat"
-										className="flex min-h-11 cursor-pointer items-center font-semibold"
-									>
-										Available in user chat
-									</Label>
-									<p className="text-xs text-muted-foreground mt-1">
-										Use the shared service connection as a
-										fallback when a chat user hasn't
-										completed their own personal OAuth.{" "}
-										<em>
-											Recommended only when the service
-											account is a dedicated
-											bifrost-service@ account, not a real
-											user's.
-										</em>
+								{server.allow_personal_connections &&
+									!isClientCredentials && (
+										<div className="flex items-center gap-3">
+											<Switch
+												id="personal-accounts"
+												checked={usePersonal}
+												onCheckedChange={(checked) => {
+													setUsePersonal(checked);
+													setAvailableInChat(false);
+												}}
+											/>
+											<Label htmlFor="personal-accounts">
+												Use Personal Accounts in This
+												Organization
+											</Label>
+										</div>
+									)}
+								{server.allow_personal_connections &&
+								usePersonal &&
+								!isClientCredentials ? (
+									<p className="text-sm text-muted-foreground">
+										Chat uses each person’s account. People
+										who haven’t connected yet will be asked
+										to sign in.
 									</p>
+								) : (
+									<div className="flex items-start gap-3">
+										<Switch
+											id="available_in_chat"
+											checked={availableInChat}
+											onCheckedChange={setAvailableInChat}
+											className="mt-0.5"
+										/>
+										<div>
+											<Label
+												htmlFor="available_in_chat"
+												className="flex min-h-11 cursor-pointer items-center font-semibold"
+											>
+												Available in User Chat
+											</Label>
+											<p className="text-xs text-muted-foreground mt-1">
+												Run tools with the shared
+												service account’s permissions in
+												Chat.
+											</p>
+										</div>
+									</div>
+								)}
+								<div className="flex items-start gap-3">
+									<Switch
+										id="available_to_autonomous"
+										checked={availableToAutonomous}
+										onCheckedChange={(v) =>
+											setAvailableToAutonomous(v === true)
+										}
+										className="mt-0.5"
+									/>
+									<div>
+										<Label
+											htmlFor="available_to_autonomous"
+											className="flex min-h-11 cursor-pointer items-center font-semibold"
+										>
+											Available to autonomous agents
+										</Label>
+										<p className="text-xs text-muted-foreground mt-1">
+											Schedules and webhook-triggered runs
+											use the shared service connection.
+											Without this, autonomous agents
+											cannot invoke this server's tools.
+										</p>
+									</div>
 								</div>
-							</div>
-
-							<div className="flex items-start gap-3">
-								<Switch
-									id="available_to_autonomous"
-									checked={availableToAutonomous}
-									onCheckedChange={(v) =>
-										setAvailableToAutonomous(v === true)
-									}
-									className="mt-0.5"
-								/>
-								<div>
-									<Label
-										htmlFor="available_to_autonomous"
-										className="flex min-h-11 cursor-pointer items-center font-semibold"
-									>
-										Available to autonomous agents
-									</Label>
-									<p className="text-xs text-muted-foreground mt-1">
-										Schedules and webhook-triggered runs use
-										the shared service connection. Without
-										this, autonomous agents cannot invoke
-										this server's tools.
-									</p>
-								</div>
-							</div>
-
-							<p className="text-xs text-muted-foreground/80 pt-2">
-								Both unchecked = personal-use only. Users still
-								need to OAuth individually.
-							</p>
-						</CardContent>
-					</Card>
+							</CardContent>
+						</Card>
+					)}
 
 					{/* Shared service connection */}
-					<Card>
-						<CardContent className="py-6 space-y-4">
-							<h2 className="text-lg font-semibold">
-								Shared service connection
-							</h2>
+					{!isPersonalCatalog && (
+						<Card>
+							<CardContent className="py-6 space-y-4">
+								<h2 className="text-lg font-semibold">
+									Shared service connection
+								</h2>
 
-							<div className="flex flex-wrap items-center justify-between gap-4">
-								<div>
-									{isConnected ? (
-										<>
-											<Badge
-												variant="default"
-												className="bg-[var(--bf-success-soft)] text-[var(--bf-success)]"
+								<div className="flex flex-wrap items-center justify-between gap-4">
+									<div>
+										{isConnected ? (
+											<>
+												<Badge
+													variant={
+														renewalNeedsAttention
+															? "warning"
+															: "success"
+													}
+												>
+													{renewalNeedsAttention
+														? "Token renewal needs attention"
+														: isPersistedWorkloadJwt
+															? "Verified and active"
+															: "Connected"}
+												</Badge>
+												{renewalNeedsAttention ? (
+													<>
+														<p className="text-xs text-muted-foreground mt-1">
+															{connection.service_oauth_refresh_error ??
+																"The saved service token needs to be renewed before it can be used reliably."}
+														</p>
+														{renewalAttempt ? (
+															<p className="text-xs text-muted-foreground mt-1">
+																Last renewal
+																attempt:{" "}
+																{renewalAttempt}
+															</p>
+														) : null}
+													</>
+												) : (
+													<p className="text-xs text-muted-foreground mt-1">
+														{isPersistedWorkloadJwt
+															? "The selected workload identity was verified and its service token is renewed automatically."
+															: "Service token linked. Refresh handled automatically by the OAuth refresh job."}
+													</p>
+												)}
+											</>
+										) : credentialsNeedSetup ? (
+											<>
+												<Badge variant="warning">
+													Disconnected — setup
+													required
+												</Badge>
+												<p className="text-xs text-muted-foreground mt-1">
+													The credentials for the
+													previous service token were
+													cleared. Choose a workload
+													identity or set a new client
+													secret, then save before
+													activating this connection.
+												</p>
+											</>
+										) : (
+											<>
+												<Badge variant="warning">
+													Not connected
+												</Badge>
+												<p className="text-xs text-muted-foreground mt-1">
+													No shared service token. The
+													chat / autonomous fallback
+													flags above won't take
+													effect until you connect.
+												</p>
+											</>
+										)}
+									</div>
+									<div className="flex gap-2">
+										{isClientCredentials ? (
+											credentialsNeedSetup ? null : (
+												<ActivateButton
+													connectionId={connection.id}
+													isConnected={isConnected}
+													usesWorkloadJwt={
+														isUsingWorkloadJwt
+													}
+													needsAttention={
+														renewalNeedsAttention
+													}
+													onDiagnosticsChange={
+														refetchConnection
+													}
+												/>
+											)
+										) : (
+											<Button
+												variant="outline"
+												onClick={() =>
+													setConnectModalOpen(true)
+												}
 											>
-												Connected
-											</Badge>
-											<p className="text-xs text-muted-foreground mt-1">
-												Service token linked. Refresh
-												handled automatically by the
-												OAuth refresh job.
-											</p>
-										</>
-									) : (
-										<>
-											<Badge
-												variant="warning"
+												{isConnected
+													? renewalNeedsAttention
+														? "Retry connection"
+														: "Reconnect"
+													: "Connect"}
+											</Button>
+										)}
+										{isConnected && (
+											<Button
+												variant="destructive"
+												disabled={pagePending}
+												onClick={handleDisconnect}
 											>
-												Not connected
-											</Badge>
-											<p className="text-xs text-muted-foreground mt-1">
-												No shared service token. The
-												chat / autonomous fallback flags
-												above won't take effect until
-												you connect.
-											</p>
-										</>
-									)}
+												{serviceAction === "disconnect"
+													? "Disconnecting…"
+													: disconnectError
+														? "Retry disconnect"
+														: "Disconnect"}
+											</Button>
+										)}
+									</div>
 								</div>
-								<div className="flex gap-2">
-									{isClientCredentials ? (
-										<ActivateButton
-											connectionId={connection.id}
-											isConnected={isConnected}
-										/>
-									) : (
-										<Button
-											variant="outline"
-											onClick={() =>
-												setConnectModalOpen(true)
-											}
-										>
-											{isConnected
-												? "Reconnect"
-												: "Connect"}
-										</Button>
-									)}
-									{isConnected && (
-										<Button
-											variant="outline"
-											className="text-destructive hover:text-destructive hover:bg-destructive/10"
-											disabled={pagePending}
-											onClick={handleDisconnect}
-										>
-											{serviceAction === "disconnect"
-												? "Disconnecting…"
-												: disconnectError
-													? "Retry disconnect"
-													: "Disconnect"}
-										</Button>
-									)}
-								</div>
-							</div>
-							{disconnectError && (
-								<p
-									role="alert"
-									className="text-sm text-destructive [overflow-wrap:anywhere]"
-								>
-									{disconnectError}
-								</p>
-							)}
-						</CardContent>
-					</Card>
+								{disconnectError && (
+									<p
+										role="alert"
+										className="text-sm text-destructive [overflow-wrap:anywhere]"
+									>
+										{disconnectError}
+									</p>
+								)}
+							</CardContent>
+						</Card>
+					)}
 
 					{/* Tool catalog */}
 					<Card>
@@ -725,11 +1070,12 @@ export function MCPConnectionEdit() {
 									type="button"
 									className="min-h-11"
 									disabled={
-										refreshTools.isPending || !isConnected
+										refreshTools.isPending ||
+										(!isConnected && !personalCatalog)
 									}
 									onClick={handleRefreshTools}
 									title={
-										isConnected
+										isConnected || personalCatalog
 											? "Re-fetch tools/list from the vendor"
 											: "Connect first to refresh the catalog"
 									}
@@ -739,10 +1085,24 @@ export function MCPConnectionEdit() {
 									) : null}
 									{catalogError
 										? "Retry catalog refresh"
-										: "Refresh catalog"}
+										: personalCatalog
+											? "Refresh With My Account"
+											: "Refresh catalog"}
 								</Button>
 							</div>
 
+							{personalCatalog && (
+								<>
+									<p className="text-sm text-muted-foreground">
+										Refresh loads the tools available to
+										your account.
+									</p>
+									<ConnectionPrompt
+										kind="mcp_server"
+										connectionId={connection.id}
+									/>
+								</>
+							)}
 							{catalogError && (
 								<p
 									role="alert"
@@ -753,9 +1113,8 @@ export function MCPConnectionEdit() {
 							)}
 							{(connection.tools ?? []).length === 0 ? (
 								<p className="text-sm text-muted-foreground">
-									No tools cached. Refresh the catalog after
-									the service connection is healthy to
-									populate.
+									No tools yet. Connect an account and refresh
+									the catalog.
 								</p>
 							) : (
 								<>
@@ -768,59 +1127,18 @@ export function MCPConnectionEdit() {
 									 * badge on every row.
 									 */}
 									<div className="text-xs text-muted-foreground border-l-2 border-primary bg-primary/5 px-3 py-2 rounded-md">
-										{isClientCredentials ? (
-											<>
-												<strong>
-													Server-to-server auth:
-												</strong>{" "}
-												every tool call uses the shared
-												service token (no per-user mode
-												in client_credentials flow).
-											</>
-										) : availableInChat &&
-										  availableToAutonomous ? (
-											<>
-												Tools resolve to the calling
-												user's personal token if
-												connected; fall back to the
-												shared service token in chat and
-												autonomous runs.
-											</>
-										) : availableInChat ? (
-											<>
-												Tools resolve to the calling
-												user's personal token if
-												connected; fall back to the
-												shared service token in chat
-												only.{" "}
-												<em>
-													Autonomous agent runs cannot
-													use these tools until
-													"Available to autonomous
-													agents" is enabled.
-												</em>
-											</>
-										) : availableToAutonomous ? (
-											<>
-												Tools resolve to the calling
-												user's personal token if
-												connected. Autonomous runs use
-												the shared service token.{" "}
-												<em>
-													Chat users without a
-													personal connection get a
-													connect prompt.
-												</em>
-											</>
-										) : (
-											<>
-												<strong>Per-user only:</strong>{" "}
-												users must individually OAuth
-												their account; no shared service
-												fallback. Autonomous agent runs
-												cannot use these tools.
-											</>
-										)}
+										{isPersonalCatalog ||
+										(server.allow_personal_connections &&
+											usePersonal &&
+											!isClientCredentials)
+											? "Each person uses their own account in Chat."
+											: availableInChat
+												? "Chat uses the shared service account."
+												: "These tools are unavailable in Chat."}{" "}
+										{!isPersonalCatalog &&
+											(availableToAutonomous
+												? "Autonomous runs use the service account."
+												: "Autonomous access is off.")}
 									</div>
 									<ConnectionToolCatalog
 										tools={connection.tools ?? []}
@@ -835,10 +1153,9 @@ export function MCPConnectionEdit() {
 								</>
 							)}
 							<p className="text-xs text-muted-foreground">
-								Catalog is per-connection: the vendor's
-								tools/list response after this org's
-								service-account OAuth. Other orgs may see
-								different tools.
+								{isPersonalCatalog
+									? "Tool approvals apply to everyone using this template. Each person’s account determines what they can access."
+									: "Catalog is per-connection: the vendor's tools/list response after this org's service-account OAuth. Other orgs may see different tools."}
 							</p>
 						</CardContent>
 					</Card>
@@ -858,18 +1175,29 @@ export function MCPConnectionEdit() {
 			</PageScrollArea>
 			{/* Save / Cancel / Delete */}
 			<div className="flex flex-wrap items-center gap-3 pt-2 [&_button]:min-h-11">
-				<Button onClick={handleSave} disabled={pagePending}>
-					{isSaving ? (
-						<>
-							<Loader2 className="h-4 w-4 mr-2 animate-spin motion-reduce:animate-none" />
-							Saving...
-						</>
-					) : saveError ? (
-						"Retry save"
-					) : (
-						"Save"
-					)}
-				</Button>
+				{(!isTemplateManagedCatalog ||
+					(connection.tools ?? []).length > 0) && (
+					<Button onClick={handleSave} disabled={pagePending}>
+						{isSaving ? (
+							<>
+								<Loader2 className="h-4 w-4 mr-2 animate-spin motion-reduce:animate-none" />
+								Saving...
+							</>
+						) : saveError ? (
+							isUsingWorkloadJwt ? (
+								"Retry Verify and Save"
+							) : (
+								"Retry save"
+							)
+						) : isUsingWorkloadJwt ? (
+							"Verify and Save"
+						) : isTemplateManagedCatalog ? (
+							"Save Catalog Changes"
+						) : (
+							"Save"
+						)}
+					</Button>
+				)}
 				<Button
 					variant="outline"
 					disabled={pagePending}
@@ -877,20 +1205,22 @@ export function MCPConnectionEdit() {
 				>
 					Cancel
 				</Button>
-				<div className="w-full sm:ml-auto sm:w-auto">
-					<Button
-						variant="outline"
-						disabled={pagePending}
-						className="w-full sm:w-auto text-destructive hover:bg-destructive/10 hover:text-destructive border-destructive/30"
-						onClick={() => {
-							deleteConnection.reset();
-							setDeleteOpen(true);
-						}}
-					>
-						<Trash2 className="h-4 w-4 mr-1" />
-						Delete connection
-					</Button>
-				</div>
+				{!isTemplateManagedCatalog && (
+					<div className="w-full sm:ml-auto sm:w-auto">
+						<Button
+							variant="destructive"
+							disabled={pagePending}
+							className="w-full sm:w-auto"
+							onClick={() => {
+								deleteConnection.reset();
+								setDeleteOpen(true);
+							}}
+						>
+							<Trash2 className="h-4 w-4 mr-1" />
+							Delete connection
+						</Button>
+					</div>
+				)}
 			</div>
 
 			<AlertDialog
@@ -959,16 +1289,22 @@ export function MCPConnectionEdit() {
  * Activate button for ``client_credentials`` connections.
  *
  * Posts to ``/api/mcp-connections/{id}/connect`` synchronously — no popup.
- * The backend exchanges the connection's client_id+secret for a token and
- * persists it as ``service_oauth_token_id``. We refetch the connection on
- * success so ``isConnected`` flips to ``true``.
+ * The backend exchanges the connection's configured client credential for a
+ * token and persists it as ``service_oauth_token_id``. We refetch the
+ * connection on success so ``isConnected`` flips to ``true``.
  */
 function ActivateButton({
 	connectionId,
 	isConnected,
+	usesWorkloadJwt,
+	needsAttention,
+	onDiagnosticsChange,
 }: {
 	connectionId: string;
 	isConnected: boolean;
+	usesWorkloadJwt: boolean;
+	needsAttention: boolean;
+	onDiagnosticsChange: () => Promise<unknown>;
 }) {
 	const queryClient = useQueryClient();
 	const [activating, setActivating] = useState(false);
@@ -988,10 +1324,15 @@ function ActivateButton({
 					(error as { detail?: string })?.detail ??
 					"Activation failed";
 				setActivationError(detail);
+				void onDiagnosticsChange();
 				return;
 			}
 			if (data && "flow" in data && data.flow === "client_credentials") {
-				toast.success("Connection activated");
+				toast.success(
+					usesWorkloadJwt
+						? "Workload JWT verified"
+						: "Connection activated",
+				);
 			} else {
 				// Backend returned an authorization_code response — the
 				// server is misconfigured (provider flow_type was changed
@@ -1011,6 +1352,7 @@ function ActivateButton({
 			setActivationError(
 				err instanceof Error ? err.message : "Activation failed",
 			);
+			void onDiagnosticsChange();
 		} finally {
 			setActivating(false);
 		}
@@ -1038,10 +1380,16 @@ function ActivateButton({
 						<Loader2 className="h-4 w-4 mr-2 animate-spin motion-reduce:animate-none" />
 						Activating...
 					</>
-				) : activationError ? (
+				) : activationError || needsAttention ? (
 					"Retry activation"
 				) : isConnected ? (
-					"Reactivate connection"
+					usesWorkloadJwt ? (
+						"Test Workload JWT"
+					) : (
+						"Reactivate connection"
+					)
+				) : usesWorkloadJwt ? (
+					"Verify Workload JWT"
 				) : (
 					"Activate connection"
 				)}

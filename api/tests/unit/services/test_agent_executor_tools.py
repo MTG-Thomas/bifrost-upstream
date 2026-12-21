@@ -23,6 +23,7 @@ from src.services.agent_executor import (
     AgentExecutor,
     _serialize_for_json,
     _serialize_tool_result_for_history,
+    _viewer_tool_result,
 )
 from src.services.authorization.enforce import Caller
 from src.services.execution.autonomous_agent_executor import DelegationOutcome
@@ -69,6 +70,36 @@ def contoso_caller() -> Caller:
         ),
         None,
     )
+
+
+def test_viewer_tool_result_preserves_personal_connection_request() -> None:
+    receipt = _viewer_tool_result(
+        ToolResult(
+            tool_call_id="call-1",
+            tool_name="calendar_lookup",
+            result=None,
+            error="Connect your calendar before continuing.",
+            error_type="needs_reauth",
+            metadata={
+                "kind": "integration",
+                "connection_id": "calendar-connection",
+                "reauth_url": "/me/connections/integration/calendar-connection/connect",
+                "reason": "connect",
+            },
+        )
+    )
+
+    assert receipt == {
+        "error": "Connect your calendar before continuing.",
+        "result": None,
+        "error_type": "needs_reauth",
+        "metadata": {
+            "kind": "integration",
+            "connection_id": "calendar-connection",
+            "reauth_url": "/me/connections/integration/calendar-connection/connect",
+            "reason": "connect",
+        },
+    }
 
 
 @pytest.fixture
@@ -475,6 +506,8 @@ class TestWorkflowToolIdResolution:
 
         mock_exec.assert_awaited_once_with(
             agent_id=mock_agent.id,
+            interactive=True,
+            scheduled=False,
             workflow_id=workflow_id,
             parameters={"query": "SELECT 1"},
             caller=contoso_caller,
@@ -614,6 +647,7 @@ class TestChatDelegation:
             name="delegate_to_data_analyst",
             arguments={"task": "Analyze revenue trends"},
         )
+        parent_run_id = uuid4()
         child_run_id = uuid4()
 
         with patch(
@@ -640,6 +674,7 @@ class TestChatDelegation:
                 agent,
                 conversation=conversation,
                 caller=contoso_caller,
+                chat_run_id=parent_run_id,
             )
 
         assert result.error is None
@@ -647,6 +682,9 @@ class TestChatDelegation:
         assert result.result["agent"] == "Data Analyst"
         assert result.result["status"] == "completed"
         assert result.result["child_run_id"] == str(child_run_id)
+        assert result.subagent is not None
+        assert result.subagent.run_id == child_run_id
+        assert result.subagent.agent_id == delegated.id
         assert result.metadata == {
             "child_run_id": str(child_run_id),
             "agent": "Data Analyst",
@@ -654,6 +692,8 @@ class TestChatDelegation:
         }
         mock_sub.run_delegation.assert_awaited_once_with(
             parent_agent=agent,
+            target_agent_id=None,
+            parent_run_id=str(parent_run_id),
             tool_call=tool_call,
             conversation_id=conversation.id,
             caller=contoso_caller,
@@ -736,6 +776,8 @@ class TestChatDelegation:
 
         mock_sub.run_delegation.assert_awaited_once_with(
             parent_agent=agent,
+            target_agent_id=None,
+            parent_run_id=None,
             tool_call=tool_call,
             conversation_id=None,
             caller=contoso_caller,

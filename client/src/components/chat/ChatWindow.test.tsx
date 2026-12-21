@@ -59,6 +59,8 @@ const attachmentServiceRef = {
 	upload: vi.fn(),
 	deleteUnbound: vi.fn(),
 };
+const messageWindowRef = vi.fn();
+const canViewAgentRuns = vi.fn(() => true);
 
 vi.mock("@/services/chatAttachments", () => ({
 	uploadChatAttachments: (...args: unknown[]) =>
@@ -74,6 +76,11 @@ vi.mock("@/hooks/useChat", () => ({
 	}),
 	useCreateConversation: () => createConversationRef,
 	useChatModelProfiles: () => modelProfileDataRef,
+	getMessages: (...args: unknown[]) => messageWindowRef(...args),
+}));
+
+vi.mock("@/services/authorization", () => ({
+	useAuthorization: () => ({ canAnywhere: canViewAgentRuns }),
 }));
 
 vi.mock("@/hooks/useChatStream", () => ({
@@ -90,6 +97,7 @@ const storeSelectors = {
 	projectionsByConversation: {} as Record<string, unknown>,
 	todos: [] as unknown[],
 	getToolExecution: vi.fn(() => undefined),
+	setMessages: vi.fn(),
 };
 
 vi.mock("@/stores/chatStore", () => ({
@@ -115,8 +123,10 @@ vi.mock("react-router-dom", async () => {
 
 // Child components we don't need to exercise — stub to simple markers.
 vi.mock("./ChatMessage", () => ({
-	ChatMessage: ({ message }: { message: { content?: string | null } }) => (
-		<div data-marker="chat-message">{message.content}</div>
+	ChatMessage: ({ message }: { message: { id: string; content?: string | null } }) => (
+		<div id={`chat-message-${message.id}`} tabIndex={-1} data-marker="chat-message">
+			{message.content}
+		</div>
 	),
 }));
 
@@ -136,7 +146,10 @@ vi.mock("./ChatInput", () => ({
 	}) => (
 		<div>
 			<p>{`${modelProfileId ?? "none"}|${contextUsage?.model_profile_id ?? "none"}`}</p>
-			<button type="button" onClick={() => onModelProfileChange?.("profile-pro")}>
+			<button
+				type="button"
+				onClick={() => onModelProfileChange?.("profile-pro")}
+			>
 				Choose pro
 			</button>
 			<input
@@ -157,12 +170,33 @@ vi.mock("./ChatInput", () => ({
 }));
 
 const toolCardProps = vi.hoisted(() => vi.fn());
+vi.mock("./RoutineConfirmation", () => ({
+	RoutineConfirmation: ({routineId}: {routineId: string}) => <div>Scheduled {routineId}</div>,
+}));
 vi.mock("./ToolExecutionCard", () => ({
 	ToolExecutionCard: (props: Record<string, unknown>) => {
 		toolCardProps(props);
 		return <div data-marker="tool-card" />;
 	},
 }));
+const needsReauthCardProps = vi.hoisted(() => vi.fn());
+vi.mock("./NeedsReauthCard", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("./NeedsReauthCard")>();
+	return {
+		...actual,
+		NeedsReauthCard: ({
+			metadata,
+			onConnected,
+		}: {
+			metadata: unknown;
+			onConnected?: () => void;
+		}) => {
+			needsReauthCardProps({ metadata, onConnected });
+			return <div data-testid="needs-reauth-card" />;
+		},
+	};
+});
 vi.mock("./ToolExecutionBadge", () => ({
 	ToolExecutionBadge: () => <div data-marker="tool-badge" />,
 }));
@@ -212,6 +246,8 @@ beforeEach(() => {
 	chatInputFilesRef.current = [];
 	attachmentServiceRef.upload.mockReset();
 	attachmentServiceRef.deleteUnbound.mockReset();
+	messageWindowRef.mockReset();
+	canViewAgentRuns.mockReturnValue(true);
 	storeSelectors.setActiveConversation.mockReset();
 	storeSelectors.setActiveAgent.mockReset();
 	storeSelectors.messagesByConversation = {};
@@ -219,12 +255,68 @@ beforeEach(() => {
 	storeSelectors.streamingMessageIds = {};
 	storeSelectors.projectionsByConversation = {};
 	storeSelectors.todos = [];
+	storeSelectors.setMessages.mockReset();
+	toolCardProps.mockReset();
+	needsReauthCardProps.mockReset();
 	mockNavigate.mockReset();
 });
 
 // --- tests --------------------------------------------------------------
 
 describe("ChatWindow — empty states", () => {
+	it.each([true, false])("expands the recorded result independently of run navigation permission: %s", (canNavigate) => {
+		canViewAgentRuns.mockReturnValue(canNavigate);
+		messagesRef.data = [
+			{
+				id: "user-1",
+				role: "user",
+				content: "Get the specialist's findings",
+				created_at: "2026-12-08T00:00:00Z",
+			},
+			{
+				id: "tool-1",
+				role: "tool_call",
+				tool_name: "delegate_to_specialist",
+				created_at: "2026-12-08T00:00:01Z",
+				tool_state: "completed",
+				tool_result: { response: "Review complete" },
+				tool_input: { task: "Inspect the ticket" },
+				subagent: {
+					agent_id: "agent-1",
+					run_id: "child-1",
+					agent_name: "Ticket Specialist",
+					status: "completed",
+				},
+			},
+			{
+				id: "tool-2",
+				role: "tool_call",
+				tool_name: "delegate_to_specialist",
+				created_at: "2026-12-08T00:00:02Z",
+				tool_result: { agent_name: "Untrusted Result", run_id: "fake-child" },
+			},
+		];
+
+		renderWithProviders(<ChatWindow conversationId="c-1" />);
+
+		const row = screen.getByRole("button", { name: /ticket specialist completed/i });
+		expect(row).toHaveAttribute("aria-expanded", "false");
+		fireEvent.click(row);
+		expect(screen.getByText("Review complete")).toBeVisible();
+		expect(screen.getByText("Inspect the ticket")).toBeVisible();
+		fireEvent.click(row);
+		expect(screen.queryByText("Review complete")).toBeNull();
+		const link = screen.queryByRole("link", { name: /open ticket specialist run in a new tab/i });
+		if (canNavigate) {
+			expect(link).toHaveAttribute("href", "/agents/agent-1/runs/child-1");
+			expect(link).toHaveAttribute("target", "_blank");
+		} else {
+			expect(link).toBeNull();
+			expect(screen.getByText("Ticket Specialist")).toBeInTheDocument();
+		}
+		expect(screen.queryByRole("link", { name: /untrusted result/i })).toBeNull();
+	});
+
 	it("restores the context model after switching conversations", async () => {
 		modelProfileDataRef.data = {
 			profiles: [
@@ -266,9 +358,13 @@ describe("ChatWindow — empty states", () => {
 			<ChatWindow conversationId="c-1" />,
 		);
 
-		expect(screen.getByText("profile-balanced|profile-balanced")).toBeInTheDocument();
+		expect(
+			screen.getByText("profile-balanced|profile-balanced"),
+		).toBeInTheDocument();
 		await user.click(screen.getByRole("button", { name: "Choose pro" }));
-		expect(screen.getByText("profile-pro|profile-balanced")).toBeInTheDocument();
+		expect(
+			screen.getByText("profile-pro|profile-balanced"),
+		).toBeInTheDocument();
 
 		rerender(<ChatWindow conversationId={undefined} />);
 		rerender(<ChatWindow conversationId="c-2" />);
@@ -321,6 +417,63 @@ describe("ChatWindow — loading state", () => {
 });
 
 describe("ChatWindow — messages render & send", () => {
+	it("focuses the linked receipt when access resolves after the messages", () => {
+		messagesRef.data = [
+			{ id: "q", role: "user", content: "Question", created_at: "2026-04-20T00:00:00Z" },
+			{ id: "linked", role: "assistant", content: "Linked receipt", created_at: "2026-04-20T00:00:01Z" },
+		];
+		// The same messages move into a grouped turn once Chat confirms access.
+		const { rerender } = renderWithProviders(<ChatWindow conversationId="c-1" readOnly />, {
+			initialEntries: ["/chat/c-1#chat-message-linked"],
+		});
+		expect(screen.getByText("Linked receipt")).toHaveFocus();
+		rerender(<ChatWindow conversationId="c-1" />);
+		expect(screen.getByText("Linked receipt")).toHaveFocus();
+		screen.getByText("Question").focus();
+		messagesRef.data = [...messagesRef.data];
+		rerender(<ChatWindow conversationId="c-1" />);
+		expect(screen.getByText("Question")).toHaveFocus();
+	});
+
+	it("loads an older message window before focusing a linked receipt", async () => {
+		messagesRef.data = [
+			{
+				id: "newer-message",
+				role: "assistant",
+				content: "Latest receipt",
+				sequence: 201,
+				created_at: "2026-04-20T00:00:00Z",
+			},
+		];
+		messageWindowRef.mockResolvedValue([
+			{
+				id: "older-message",
+				role: "assistant",
+				content: "Linked historical receipt",
+				sequence: 1,
+				created_at: "2026-04-19T00:00:00Z",
+			},
+		]);
+
+		renderWithProviders(<ChatWindow conversationId="c-1" />, {
+			initialEntries: ["/chat/c-1#chat-message-older-message"],
+		});
+
+		await waitFor(() =>
+			expect(messageWindowRef).toHaveBeenCalledWith("c-1", {
+				beforeSequence: 201,
+				limit: 200,
+			}),
+		);
+		expect(storeSelectors.setMessages).toHaveBeenCalledWith(
+			"c-1",
+			expect.arrayContaining([
+				expect.objectContaining({ id: "older-message" }),
+				expect.objectContaining({ id: "newer-message" }),
+			]),
+		);
+	});
+
 	it("shows an immediate thinking activity line while the run is starting", () => {
 		messagesRef.data = [
 			{
@@ -456,6 +609,84 @@ describe("ChatWindow — messages render & send", () => {
 				toolCallMessage,
 			}),
 		);
+	});
+
+	it("keeps one routine receipt outside collapsed activity and ignores other tools", () => {
+		const tool = {
+			id: "tool-1", role: "tool_call", tool_name: "schedule_routine",
+			tool_call_id: "schedule", tool_state: "completed",
+			tool_result: { routine_id: "weekly" }, created_at: "2026-12-13T00:00:01Z",
+		};
+		messagesRef.data = [
+			{ id: "user-1", role: "user", content: "Every Friday", created_at: "2026-12-13T00:00:00Z" },
+			tool,
+			{ ...tool, id: "tool-2", tool_call_id: "duplicate" },
+			{ ...tool, id: "tool-3", tool_call_id: "other", tool_name: "search", tool_result: {routine_id: "other"} },
+			{ id: "assistant-1", role: "assistant", content: "Scheduled.", duration_ms: 10, created_at: "2026-12-13T00:00:02Z" },
+		];
+		renderWithProviders(<ChatWindow conversationId="c-1" />);
+		expect(screen.getByText("Scheduled weekly").closest("[inert]")).toBeNull();
+		expect(screen.queryByText("Scheduled other")).toBeNull();
+	});
+
+	it("renders a persisted connection request without replaying the Chat turn", async () => {
+		messagesRef.data = [
+			{
+				id: "user-1",
+				role: "user",
+				content: "Check my calendar",
+				created_at: "2026-12-13T00:00:00Z",
+			},
+			{
+				id: "tool-1",
+				role: "tool_call",
+				tool_call_id: "calendar-call",
+				tool_name: "calendar_lookup",
+				tool_state: "error",
+				tool_result: {
+					error: "Connect your calendar before continuing.",
+					error_type: "needs_reauth",
+					metadata: {
+						kind: "integration",
+						connection_id: "calendar-connection",
+						connection_name: "Calendar",
+						provider_display_name: "Microsoft 365",
+						reauth_url:
+							"/me/connections/integration/calendar-connection/connect",
+						reason: "connect",
+						requirement_ref: "integration:calendar:default",
+					},
+				},
+				created_at: "2026-12-13T00:00:01Z",
+			},
+			{
+				id: "assistant-1",
+				role: "assistant",
+				content: "I need your calendar connection before that step can continue.",
+				duration_ms: 10,
+				created_at: "2026-12-13T00:00:02Z",
+			},
+		];
+
+		renderWithProviders(<ChatWindow conversationId="c-1" />);
+		expect(screen.getByRole("button", { expanded: false })).toBeInTheDocument();
+		expect(screen.getByTestId("needs-reauth-card").closest("[inert]")).toBeNull();
+		expect(needsReauthCardProps).toHaveBeenCalledWith(
+			expect.objectContaining({
+				onConnected: undefined,
+				metadata: expect.objectContaining({
+					kind: "integration",
+					connection_id: "calendar-connection",
+					connection_name: "Calendar",
+					provider_display_name: "Microsoft 365",
+					reauth_url:
+						"/me/connections/integration/calendar-connection/connect",
+					reason: "connect",
+					requirement_ref: "integration:calendar:default",
+				}),
+			}),
+		);
+		expect(streamRef.sendMessage).not.toHaveBeenCalled();
 	});
 
 	it("keeps routed activity after its user message despite clock skew", () => {
@@ -594,7 +825,9 @@ describe("ChatWindow — messages render & send", () => {
 			"test-id",
 		);
 		expect(storeSelectors.setActiveAgent).toHaveBeenCalledWith(null);
-		expect(mockNavigate).toHaveBeenCalledWith("/chat/test-id", { state: { preserveChatDraft: true } });
+		expect(mockNavigate).toHaveBeenCalledWith("/chat/test-id", {
+			state: { preserveChatDraft: true },
+		});
 		expect(streamRef.sendMessage).toHaveBeenCalledWith(
 			"hello from draft",
 			"test-id",
@@ -604,6 +837,20 @@ describe("ChatWindow — messages render & send", () => {
 		expect(streamRef.sendMessage.mock.invocationCallOrder[0]).toBeLessThan(
 			storeSelectors.setActiveConversation.mock.invocationCallOrder[0],
 		);
+	});
+
+	it("creates the conversation in the selected space before sending its first turn", async () => {
+		createConversationRef.mutateAsync.mockResolvedValue({ id: "filed-chat", agent_id: null });
+		renderWithProviders(<ChatWindow conversationId={undefined} newConversationSpaceId="active-space" />);
+		const input = screen.getByLabelText(/chat input/i);
+		fireEvent.change(input, { target: { value: "review" } });
+		fireEvent.keyDown(input, { key: "Enter" });
+		await waitFor(() => expect(streamRef.sendMessage).toHaveBeenCalledWith(
+			"review", "filed-chat", [], "profile-balanced",
+		));
+		expect(createConversationRef.mutateAsync).toHaveBeenCalledWith({
+			body: { channel: "chat", space_id: "active-space" },
+		});
 	});
 
 	it("stages an attachment turn before activating its new conversation", async () => {
@@ -644,6 +891,47 @@ describe("ChatWindow — messages render & send", () => {
 		expect(streamRef.sendMessage.mock.invocationCallOrder[0]).toBeLessThan(
 			storeSelectors.setActiveConversation.mock.invocationCallOrder[0],
 		);
-		expect(mockNavigate).toHaveBeenCalledWith("/chat/new-conversation", { state: { preserveChatDraft: true } });
+		expect(mockNavigate).toHaveBeenCalledWith("/chat/new-conversation", {
+			state: { preserveChatDraft: true },
+		});
 	});
+});
+
+it("shows consecutive shared replies in order without inferring a run", () => {
+	messagesRef.data = [
+		{ id: "a", role: "user", content: "Can you check?" },
+		{ id: "b", role: "assistant", content: "Checking." },
+		{ id: "c", role: "tool", content: "Private result" },
+		{ id: "d", role: "assistant", content: "Done." },
+	];
+	const { container } = renderWithProviders(<ChatWindow conversationId="c-1" readOnly />);
+	expect(Array.from(container.querySelectorAll("[data-marker=chat-message]"), (m) => m.textContent))
+		.toEqual(["Can you check?", "Checking.", "Done."]);
+	expect(screen.queryByText(/Worked for/)).toBeNull();
+	expect(screen.queryByLabelText("chat input")).toBeNull();
+});
+
+it("counts visible calls without manufacturing a duration from individual tool times", () => {
+	messagesRef.data = [
+		{ id: "a", role: "user", content: "Check the status." },
+		{ id: "b", role: "tool_call", tool_name: "check", tool_call_id: "one", duration_ms: 250 },
+		{ id: "c", role: "tool_call", tool_name: "check", tool_call_id: "two", duration_ms: 500 },
+		{ id: "d", role: "assistant", content: "Done.", is_final: true },
+	];
+	renderWithProviders(<ChatWindow conversationId="c-1" />);
+	expect(screen.getByRole("button", {name: "2 tool calls"})).toBeVisible();
+	expect(screen.queryByText(/Worked for/)).toBeNull();
+});
+
+it("keeps the input hidden through loading and an empty shared history", () => {
+	messagesRef.isLoading = true;
+	const { rerender } = renderWithProviders(<ChatWindow conversationId="c-1" readOnly />);
+	expect(screen.getByRole("status", { name: "Loading messages" })).toBeVisible();
+	expect(screen.queryByLabelText("chat input")).toBeNull();
+
+	messagesRef.isLoading = false;
+	rerender(<ChatWindow conversationId="c-1" readOnly />);
+	expect(screen.getByText("No Messages Yet")).toBeVisible();
+	expect(screen.queryByLabelText("chat input")).toBeNull();
+	expect(screen.queryByText(/Send a message to start/)).toBeNull();
 });

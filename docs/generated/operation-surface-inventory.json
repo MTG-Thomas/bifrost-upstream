@@ -1302,12 +1302,65 @@
         "operation_id": "apps.get",
         "rest": {
           "method": "GET",
-          "path": "/api/applications/{slug}",
+          "path": "/api/applications/{application_ref}",
           "request_model": null,
           "response_model": "ApplicationPublic"
         },
         "side_effects": [],
         "summary": "Get one Application visible to the caller",
+        "target_kind": "resource"
+      }
+    },
+    {
+      "observed": {
+        "cli": {
+          "path": null,
+          "status": "intentionally_unsupported"
+        },
+        "manifest": {
+          "entity": null,
+          "status": "intentionally_unsupported"
+        },
+        "mcp": {
+          "name": null,
+          "status": "intentionally_unsupported"
+        },
+        "rest": {
+          "operation_id": "apps.connection_requirements",
+          "status": "exact_parity"
+        },
+        "sdk": {
+          "binding": null,
+          "status": "intentionally_unsupported"
+        }
+      },
+      "operation": {
+        "action_scopes": [
+          "apps.readbasic"
+        ],
+        "async_policy": "synchronous",
+        "audit_event": null,
+        "authorization_resolver": "ApplicationRepository plus role and Solution visibility",
+        "cli": null,
+        "exclusions": {
+          "cli": "Connection readiness is a runtime App launch concern.",
+          "manifest": "Manifests declare references; runtime readiness is destination-local.",
+          "mcp": "Connection readiness is a runtime App launch concern.",
+          "native_builder": "Connection readiness is resolved when an App launches.",
+          "sdk": "Application administration is not available to the in-app runtime SDK."
+        },
+        "manifest": null,
+        "mcp": null,
+        "native_builder": false,
+        "operation_id": "apps.connection_requirements",
+        "rest": {
+          "method": "GET",
+          "path": "/api/applications/{application_ref}/connection-requirements",
+          "request_model": null,
+          "response_model": "ApplicationConnectionRequirementsResponse"
+        },
+        "side_effects": [],
+        "summary": "Get launch-safe connection requirements for one Application",
         "target_kind": "resource"
       }
     },
@@ -1430,7 +1483,7 @@
         "operation_id": "apps.update",
         "rest": {
           "method": "PATCH",
-          "path": "/api/applications/{app_id}",
+          "path": "/api/applications/{application_ref}",
           "request_model": "ApplicationUpdate",
           "response_model": "ApplicationPublic"
         },
@@ -1496,7 +1549,7 @@
         "operation_id": "apps.delete",
         "rest": {
           "method": "DELETE",
-          "path": "/api/applications/{app_id}",
+          "path": "/api/applications/{application_ref}",
           "request_model": null,
           "response_model": null
         },
@@ -5753,6 +5806,195 @@
     {
       "observed": {
         "cli": {
+          "path": [
+            "roles",
+            "inclusions"
+          ],
+          "status": "exact_parity"
+        },
+        "manifest": {
+          "entity": null,
+          "status": "intentionally_unsupported"
+        },
+        "mcp": {
+          "name": "bifrost_role_inclusion_list",
+          "status": "exact_parity"
+        },
+        "rest": {
+          "operation_id": "roles.inclusions.get",
+          "status": "exact_parity"
+        },
+        "sdk": {
+          "binding": null,
+          "status": "intentionally_unsupported"
+        }
+      },
+      "operation": {
+        "action_scopes": [
+          "roles.read"
+        ],
+        "async_policy": "synchronous",
+        "audit_event": null,
+        "authorization_resolver": "roles.read at the Platform boundary",
+        "cli": {
+          "path": [
+            "roles",
+            "inclusions"
+          ]
+        },
+        "exclusions": {
+          "manifest": "Role inclusions are deployment-local authorization state.",
+          "native_builder": "Role inclusions are platform authorization administration.",
+          "sdk": "Role administration is not available to application SDKs."
+        },
+        "manifest": null,
+        "mcp": {
+          "name": "bifrost_role_inclusion_list"
+        },
+        "native_builder": false,
+        "operation_id": "roles.inclusions.get",
+        "rest": {
+          "method": "GET",
+          "path": "/api/roles/{role_id}/inclusions",
+          "request_model": null,
+          "response_model": "RoleInclusionsResponse"
+        },
+        "side_effects": [],
+        "summary": "Get direct and effective Role inclusions",
+        "target_kind": "resource"
+      }
+    },
+    {
+      "observed": {
+        "cli": {
+          "path": [
+            "roles",
+            "include"
+          ],
+          "status": "exact_parity"
+        },
+        "manifest": {
+          "entity": null,
+          "status": "intentionally_unsupported"
+        },
+        "mcp": {
+          "name": "bifrost_role_inclusion_grant",
+          "status": "exact_parity"
+        },
+        "rest": {
+          "operation_id": "roles.inclusions.add",
+          "status": "exact_parity"
+        },
+        "sdk": {
+          "binding": null,
+          "status": "intentionally_unsupported"
+        }
+      },
+      "operation": {
+        "action_scopes": [
+          "roles.readwrite"
+        ],
+        "async_policy": "synchronous",
+        "audit_event": "role.inclusion_added",
+        "authorization_resolver": "Platform Admin with transitive assignment guards",
+        "cli": {
+          "path": [
+            "roles",
+            "include"
+          ]
+        },
+        "exclusions": {
+          "manifest": "Role inclusions are deployment-local authorization state.",
+          "native_builder": "Role inclusions are platform authorization administration.",
+          "sdk": "Role administration is not available to application SDKs."
+        },
+        "manifest": null,
+        "mcp": {
+          "name": "bifrost_role_inclusion_grant"
+        },
+        "native_builder": false,
+        "operation_id": "roles.inclusions.add",
+        "rest": {
+          "method": "PUT",
+          "path": "/api/roles/{role_id}/inclusions/{included_role_id}",
+          "request_model": null,
+          "response_model": null
+        },
+        "side_effects": [
+          "persist the Role inclusion",
+          "invalidate authorization snapshots"
+        ],
+        "summary": "Include a custom Role in another Role",
+        "target_kind": "resource"
+      }
+    },
+    {
+      "observed": {
+        "cli": {
+          "path": [
+            "roles",
+            "exclude"
+          ],
+          "status": "exact_parity"
+        },
+        "manifest": {
+          "entity": null,
+          "status": "intentionally_unsupported"
+        },
+        "mcp": {
+          "name": "bifrost_role_inclusion_revoke",
+          "status": "exact_parity"
+        },
+        "rest": {
+          "operation_id": "roles.inclusions.remove",
+          "status": "exact_parity"
+        },
+        "sdk": {
+          "binding": null,
+          "status": "intentionally_unsupported"
+        }
+      },
+      "operation": {
+        "action_scopes": [
+          "roles.readwrite"
+        ],
+        "async_policy": "synchronous",
+        "audit_event": "role.inclusion_removed",
+        "authorization_resolver": "Platform Admin",
+        "cli": {
+          "path": [
+            "roles",
+            "exclude"
+          ]
+        },
+        "exclusions": {
+          "manifest": "Role inclusions are deployment-local authorization state.",
+          "native_builder": "Role inclusions are platform authorization administration.",
+          "sdk": "Role administration is not available to application SDKs."
+        },
+        "manifest": null,
+        "mcp": {
+          "name": "bifrost_role_inclusion_revoke"
+        },
+        "native_builder": false,
+        "operation_id": "roles.inclusions.remove",
+        "rest": {
+          "method": "DELETE",
+          "path": "/api/roles/{role_id}/inclusions/{included_role_id}",
+          "request_model": null,
+          "response_model": null
+        },
+        "side_effects": [
+          "remove the direct Role inclusion",
+          "invalidate authorization snapshots"
+        ],
+        "summary": "Remove a direct Role inclusion",
+        "target_kind": "resource"
+      }
+    },
+    {
+      "observed": {
+        "cli": {
           "path": null,
           "status": "intentionally_unsupported"
         },
@@ -6912,6 +7154,112 @@
         ],
         "summary": "Create a user in an admitted organization",
         "target_kind": "collection"
+      }
+    },
+    {
+      "observed": {
+        "cli": {
+          "path": null,
+          "status": "intentionally_unsupported"
+        },
+        "manifest": {
+          "entity": null,
+          "status": "intentionally_unsupported"
+        },
+        "mcp": {
+          "name": null,
+          "status": "intentionally_unsupported"
+        },
+        "rest": {
+          "operation_id": "users.magic_login_links.create",
+          "status": "exact_parity"
+        },
+        "sdk": {
+          "binding": null,
+          "status": "intentionally_unsupported"
+        }
+      },
+      "operation": {
+        "action_scopes": [
+          "users.issueloginlinks"
+        ],
+        "async_policy": "synchronous",
+        "audit_event": "auth.magic_link.issued",
+        "authorization_resolver": "Issue Login Links at the target user's organization and explicit restricted workflow grant if called from a workflow",
+        "cli": null,
+        "exclusions": {
+          "cli": "User lifecycle administration is available through the administrative UI and REST API, not the coding CLI.",
+          "manifest": "Users and their Role assignments are deployment-local identities, not portable manifest content.",
+          "mcp": "User lifecycle administration is intentionally excluded from coding-harness MCP tools.",
+          "native_builder": "User lifecycle administration is not a coding target.",
+          "sdk": "User lifecycle administration is not available to application SDKs."
+        },
+        "manifest": null,
+        "mcp": null,
+        "native_builder": false,
+        "operation_id": "users.magic_login_links.create",
+        "rest": {
+          "method": "POST",
+          "path": "/api/users/{user_id}/magic-login-links",
+          "request_model": "MagicLoginIssueRequest",
+          "response_model": "MagicLoginIssueResponse"
+        },
+        "side_effects": [],
+        "summary": "Issue a one-time sign-in link for a user",
+        "target_kind": "resource"
+      }
+    },
+    {
+      "observed": {
+        "cli": {
+          "path": null,
+          "status": "intentionally_unsupported"
+        },
+        "manifest": {
+          "entity": null,
+          "status": "intentionally_unsupported"
+        },
+        "mcp": {
+          "name": null,
+          "status": "intentionally_unsupported"
+        },
+        "rest": {
+          "operation_id": "users.magic_login_links.revoke",
+          "status": "exact_parity"
+        },
+        "sdk": {
+          "binding": null,
+          "status": "intentionally_unsupported"
+        }
+      },
+      "operation": {
+        "action_scopes": [
+          "users.issueloginlinks"
+        ],
+        "async_policy": "synchronous",
+        "audit_event": "auth.magic_link.revoked",
+        "authorization_resolver": "Issue Login Links at the link's organization and explicit restricted workflow grant if called from a workflow",
+        "cli": null,
+        "exclusions": {
+          "cli": "User lifecycle administration is available through the administrative UI and REST API, not the coding CLI.",
+          "manifest": "Users and their Role assignments are deployment-local identities, not portable manifest content.",
+          "mcp": "User lifecycle administration is intentionally excluded from coding-harness MCP tools.",
+          "native_builder": "User lifecycle administration is not a coding target.",
+          "sdk": "User lifecycle administration is not available to application SDKs."
+        },
+        "manifest": null,
+        "mcp": null,
+        "native_builder": false,
+        "operation_id": "users.magic_login_links.revoke",
+        "rest": {
+          "method": "DELETE",
+          "path": "/api/users/magic-login-links/{link_id}",
+          "request_model": null,
+          "response_model": null
+        },
+        "side_effects": [],
+        "summary": "Revoke a pending sign-in link",
+        "target_kind": "resource"
       }
     },
     {
@@ -11671,11 +12019,11 @@
     }
   ],
   "counts": {
-    "cli": 188,
+    "cli": 211,
     "manifest": 16,
-    "mcp": 105,
-    "rest": 778,
-    "sdk": 21
+    "mcp": 110,
+    "rest": 844,
+    "sdk": 22
   },
   "schema_version": 1,
   "uncataloged": {
@@ -11686,6 +12034,56 @@
           "admin",
           "authz",
           "legacy-status"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "admin",
+          "workload-identities",
+          "create"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "admin",
+          "workload-identities",
+          "delete"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "admin",
+          "workload-identities",
+          "discover"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "admin",
+          "workload-identities",
+          "list"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "admin",
+          "workload-identities",
+          "update"
         ],
         "reason": "CLI operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -11801,6 +12199,24 @@
         "status": "missing_surface"
       },
       {
+        "kind": "operation",
+        "path": [
+          "connections",
+          "get-mcp"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "connections",
+          "update-mcp"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "kind": "lifecycle",
         "path": [
           "deploy"
@@ -11879,6 +12295,36 @@
           "git",
           "connections",
           "list"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "git",
+          "connections",
+          "saved"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "git",
+          "connections",
+          "setup"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "git",
+          "connections",
+          "setup-status"
         ],
         "reason": "CLI operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -12097,6 +12543,60 @@
       {
         "kind": "operation",
         "path": [
+          "reports",
+          "activity"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "reports",
+          "ai"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "reports",
+          "overview"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "reports",
+          "reconciliation"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "reports",
+          "storage"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "reports",
+          "workflows"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
           "requirements",
           "install"
         ],
@@ -12117,6 +12617,15 @@
         "path": [
           "requirements",
           "remove"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "retention",
+          "export"
         ],
         "reason": "CLI operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -12328,6 +12837,16 @@
           "solution",
           "git",
           "disconnect"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "solution",
+          "git",
+          "refs"
         ],
         "reason": "CLI operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -12576,6 +13095,24 @@
       {
         "kind": "operation",
         "path": [
+          "workers",
+          "drain"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
+          "workers",
+          "list"
+        ],
+        "reason": "CLI operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "kind": "operation",
+        "path": [
           "workflows",
           "grant"
         ],
@@ -12668,6 +13205,18 @@
         "name": "bifrost_get_docs",
         "reason": "Reads generated platform documentation; owns no entity or state.",
         "status": "transport_only"
+      },
+      {
+        "hidden": false,
+        "name": "bifrost_mcp_connection_fields_get",
+        "reason": "MCP tool has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "hidden": false,
+        "name": "bifrost_mcp_connection_fields_update",
+        "reason": "MCP tool has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
       },
       {
         "hidden": false,
@@ -13030,6 +13579,41 @@
       {
         "method": "GET",
         "operation_id": "",
+        "path": "/api/admin/workload-identities",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/admin/workload-identities",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/admin/workload-identities/discover",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "DELETE",
+        "operation_id": "",
+        "path": "/api/admin/workload-identities/{source_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "PATCH",
+        "operation_id": "",
+        "path": "/api/admin/workload-identities/{source_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
         "path": "/api/agent-runs",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -13094,6 +13678,13 @@
         "method": "GET",
         "operation_id": "",
         "path": "/api/agent-runs/metadata-values",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/agent-runs/receipts/{receipt_id}",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -13357,6 +13948,13 @@
         "status": "missing_surface"
       },
       {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/applications/{app_id}/files/move",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "method": "DELETE",
         "operation_id": "",
         "path": "/api/applications/{app_id}/files/{file_path}",
@@ -13595,6 +14193,20 @@
         "status": "missing_surface"
       },
       {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/chat/conversations/{conversation_id}/presentation",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "PUT",
+        "operation_id": "",
+        "path": "/api/chat/conversations/{conversation_id}/space",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "method": "GET",
         "operation_id": "",
         "path": "/api/chat/conversations/{conversation_id}/state",
@@ -13609,6 +14221,48 @@
         "status": "missing_surface"
       },
       {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/chat/routines",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/chat/routines",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "DELETE",
+        "operation_id": "",
+        "path": "/api/chat/routines/{routine_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "PUT",
+        "operation_id": "",
+        "path": "/api/chat/routines/{routine_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/chat/routines/{routine_id}/pause",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/chat/routines/{routine_id}/resume",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "method": "POST",
         "operation_id": "",
         "path": "/api/chat/runs",
@@ -13619,6 +14273,48 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/chat/runs/{run_id}/cancel",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/chat/spaces",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/chat/spaces",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "DELETE",
+        "operation_id": "",
+        "path": "/api/chat/spaces/{space_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "PATCH",
+        "operation_id": "",
+        "path": "/api/chat/spaces/{space_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/chat/work-preferences",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "PUT",
+        "operation_id": "",
+        "path": "/api/chat/work-preferences",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -14162,6 +14858,13 @@
         "status": "missing_surface"
       },
       {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/github/app/webhook",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "method": "GET",
         "operation_id": "",
         "path": "/api/github/branches",
@@ -14207,6 +14910,34 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/github/connect/preview",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/github/connections",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/github/connections/token",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "PATCH",
+        "operation_id": "",
+        "path": "/api/github/connections/{source_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/github/connections/{source_id}/workspace",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -14284,6 +15015,13 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/github/validate",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/github/webhook",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -14428,6 +15166,13 @@
         "status": "missing_surface"
       },
       {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/integrations/personal-connections",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "method": "DELETE",
         "operation_id": "",
         "path": "/api/integrations/{integration_id}/logo",
@@ -14445,6 +15190,41 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/integrations/{integration_id}/logo",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "DELETE",
+        "operation_id": "",
+        "path": "/api/integrations/{integration_id}/personal/oauth",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/integrations/{integration_id}/personal/oauth/authorize",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/integrations/{integration_id}/personal/oauth/callback",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/integrations/{integration_id}/personal/oauth/client-metadata.json",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/integrations/{integration_id}/personal/oauth/discover",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -14582,6 +15362,20 @@
         "status": "missing_surface"
       },
       {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/maintenance/run-retention/export",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/maintenance/run-retention/export/{job_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "method": "GET",
         "operation_id": "",
         "path": "/api/maintenance/run-retention/preview",
@@ -14634,6 +15428,13 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/mcp-connections",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/mcp-connections/assertion-sources",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -14724,6 +15525,27 @@
       {
         "method": "DELETE",
         "operation_id": "",
+        "path": "/api/mcp-servers/{server_id}/logo",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/mcp-servers/{server_id}/logo",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/mcp-servers/{server_id}/logo",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "DELETE",
+        "operation_id": "",
         "path": "/api/mcp/config",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -14767,6 +15589,13 @@
         "method": "GET",
         "operation_id": "",
         "path": "/api/mcp/oauth/callback",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/mcp/oauth/client-metadata.json",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -14841,6 +15670,13 @@
         "status": "missing_surface"
       },
       {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/me/mcp-connections/available",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
         "method": "DELETE",
         "operation_id": "",
         "path": "/api/me/mcp-connections/{connection_id}",
@@ -14849,6 +15685,13 @@
       },
       {
         "method": "GET",
+        "operation_id": "",
+        "path": "/api/me/mcp-connections/{connection_id}/connect",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
         "operation_id": "",
         "path": "/api/me/mcp-connections/{connection_id}/connect",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
@@ -14984,6 +15827,13 @@
         "method": "GET",
         "operation_id": "",
         "path": "/api/notifications/{notification_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/oauth/assertion-sources",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -15179,6 +16029,13 @@
       {
         "method": "POST",
         "operation_id": "",
+        "path": "/api/platform/workers/{worker_id}/drain",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
         "path": "/api/platform/workers/{worker_id}/processes/{pid}/recycle",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -15229,6 +16086,13 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/profile/password",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/reports/explore/{report}",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -15544,6 +16408,34 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/sdk/config/set",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/sdk/connection-fields/mapping/get",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/sdk/connection-fields/mapping/update",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/sdk/connection-fields/mcp/get",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/sdk/connection-fields/mcp/update",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -15956,6 +16848,13 @@
       {
         "method": "GET",
         "operation_id": "",
+        "path": "/api/solutions/git-references",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
         "path": "/api/solutions/git-sources",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -16152,6 +17051,13 @@
       {
         "method": "POST",
         "operation_id": "",
+        "path": "/api/tables/{table_id}/documents/count",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
         "path": "/api/tables/{table_id}/documents/query",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
@@ -16181,6 +17087,41 @@
         "method": "PATCH",
         "operation_id": "",
         "path": "/api/tables/{table_id}/documents/{doc_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/threads/append",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/api/threads/{thread_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "PATCH",
+        "operation_id": "",
+        "path": "/api/threads/{thread_id}",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/threads/{thread_id}/share",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "DELETE",
+        "operation_id": "",
+        "path": "/api/threads/{thread_id}/share/{grant_id}",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
@@ -16456,6 +17397,34 @@
         "path": "/auth/logout",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/auth/magic-link/presentation",
+        "reason": "Reads the display label for a sign-in link without consuming it.",
+        "status": "transport_only"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/auth/magic-link/redeem",
+        "reason": "Redeems a one-use sign-in link and issues standard browser credentials.",
+        "status": "transport_only"
+      },
+      {
+        "method": "GET",
+        "operation_id": "",
+        "path": "/auth/magic-link/settings",
+        "reason": "Platform-admin authentication settings have no CLI, SDK, MCP, or manifest operation.",
+        "status": "intentionally_unsupported"
+      },
+      {
+        "method": "PUT",
+        "operation_id": "",
+        "path": "/auth/magic-link/settings",
+        "reason": "Platform-admin authentication settings have no CLI, SDK, MCP, or manifest operation.",
+        "status": "intentionally_unsupported"
       },
       {
         "method": "GET",
@@ -16838,6 +17807,12 @@
       },
       {
         "method": "GET",
+        "path": "/api/tables/{table}/documents/count",
+        "reason": "Application runtime SDK binding; not an administration operation.",
+        "status": "transport_only"
+      },
+      {
+        "method": "POST",
         "path": "/api/tables/{table}/documents/count",
         "reason": "Application runtime SDK binding; not an administration operation.",
         "status": "transport_only"

@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from bifrost.models import AgentConversationAddress
+
 
 def _agents_module():
     if "bifrost.agents" not in sys.modules:
@@ -222,7 +224,13 @@ async def test_run_passes_run_as_to_enqueue(monkeypatch):
 
     assert result == "done"
     enqueue.assert_awaited_once_with(
-        "Contoso Agent", {"ticket_id": 7}, output_schema=None, run_as=_CONTOSO_USER
+        "Contoso Agent",
+        {"ticket_id": 7},
+        output_schema=None,
+        run_as=_CONTOSO_USER,
+        message_id=None,
+        respondent_user_id=None,
+        reply_workflow_id=None,
     )
     wait.assert_awaited_once_with(_RUN_ID, output_schema=None, timeout=5.0)
 
@@ -237,5 +245,65 @@ async def test_run_without_run_as_passes_none(monkeypatch):
     await mod.agents.run("Contoso Agent")
 
     enqueue.assert_awaited_once_with(
-        "Contoso Agent", None, output_schema=None, run_as=None
+        "Contoso Agent",
+        None,
+        output_schema=None,
+        run_as=None,
+        message_id=None,
+        respondent_user_id=None,
+        reply_workflow_id=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_enqueue_message_passes_receipt_parameters(monkeypatch):
+    mod = _agents_module()
+    response = MagicMock(status_code=202, is_success=True)
+    response.json.return_value = {
+        "receipt_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "run_id": _RUN_ID,
+        "status": "queued",
+    }
+    client = MagicMock()
+    client.engine_request = AsyncMock(return_value=response)
+    monkeypatch.setattr(mod, "get_client", lambda: client)
+    message_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+    handle = await mod.agents.enqueue(
+        "Ticket Agent",
+        message_id=message_id,
+        respondent_user_id=_CONTOSO_USER,
+        reply_workflow_id="cccccccc-cccc-cccc-cccc-cccccccccccc",
+    )
+
+    assert handle.receipt_id == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    client.engine_request.assert_awaited_once_with(
+        "POST", "/api/agent-runs/enqueue", json={
+            "agent_name": "Ticket Agent",
+            "input": {},
+            "output_schema": None,
+            "message_id": message_id,
+            "respondent_user_id": _CONTOSO_USER,
+            "reply_workflow_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+        },
+    )
+
+
+@pytest.mark.parametrize("qualifiers", [{}, {"subject": "project.issue", "root_message_id": "comment-7"}])
+def test_connectors_define_their_own_conversation_boundaries(qualifiers):
+    address = AgentConversationAddress(
+        tenant_id="account-1", external_conversation_id="issue-3",
+        **qualifiers,
+    )
+    assert address.subject == qualifiers.get("subject")
+    assert address.root_message_id == qualifiers.get("root_message_id")
+
+
+def test_teams_channel_address_requires_verified_root_id():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="root message ID"):
+        AgentConversationAddress(
+            subject="teams.channel", tenant_id="tenant-1",
+            external_conversation_id="channel-1",
+        )

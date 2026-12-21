@@ -14,7 +14,7 @@ from src.core.database import get_db_context, get_liveness_db_context
 from src.models.orm.execution_workers import MANAGED_WORKER_FORMS, ExecutionWorker, ExecutionWorkerClaim
 from src.models.orm.work_dispatches import WorkDispatch
 from src.services.kubernetes_execution import load_kubernetes_policy
-from src.worker.remote.fencing import fence_remote_owner
+from src.worker.remote.fencing import current_remote_lease_ref, fence_remote_owner
 from src.worker.remote.protocol import EXECUTION_HANDLERS
 
 # Shared with the capacity controller: launches and idle drains serialize.
@@ -170,11 +170,11 @@ async def mark_static_ready(incarnation_id: UUID, *, memory_budget_bytes: int) -
     return ready is not None
 
 
-async def report_worker_handlers(incarnation_id: UUID, handlers: list[str]) -> bool:
-    """Persist negotiated physical capabilities under the current owner fence."""
+async def report_worker_handlers(incarnation_id: UUID, handlers: list[str]) -> str | None:
+    """Report capabilities and read the admission state under the same owner fence."""
     async with get_db_context() as db:
         if not await fence_remote_owner(db, for_update=True):
-            return False
+            return None
         return await db.scalar(
             update(ExecutionWorker)
             .where(
@@ -182,8 +182,8 @@ async def report_worker_handlers(incarnation_id: UUID, handlers: list[str]) -> b
                 ExecutionWorker.state.in_(("starting", "ready", "draining")),
             )
             .values(supported_handlers=list(dict.fromkeys(handlers)))
-            .returning(ExecutionWorker.id)
-        ) is not None
+            .returning(ExecutionWorker.state)
+        )
 
 
 async def claim_next(
@@ -209,9 +209,12 @@ async def claim_next(
     transaction commits; ``release_reservation`` undoes that local hold if
     the transaction fails.
     """
+    from src.services.execution.agent_run_dispatch import FAMILY as AGENT_RUN_FAMILY, addressed_turn_is_ready
+
     pairs = [pair for pair in handlers if pair in SUPPORTED_HANDLERS]
     unassigned = (
         WorkDispatch.assigned_worker_id.is_(None),
+        (WorkDispatch.family != AGENT_RUN_FAMILY) | addressed_turn_is_ready(WorkDispatch.subject_id),
         WorkDispatch.execution_lane == select(ExecutionWorker.execution_lane)
         .where(ExecutionWorker.id == incarnation_id).scalar_subquery(),
         tuple_(WorkDispatch.handler, WorkDispatch.handler_version).in_(pairs),
@@ -252,7 +255,7 @@ async def claim_next(
     reserved = False
     try:
         async with get_db_context() as db:
-            if not await fence_remote_owner(db, for_update=True):
+            if not await fence_remote_owner(db, for_update=True, claiming=True):
                 return None
             picked = (await db.execute(candidate)).one_or_none()
             if picked is None:
@@ -342,7 +345,7 @@ async def heartbeat_worker(
     *,
     active_runs: int,
     runs_handled: int,
-    package_generation: int,
+    package_generation: int | None,
     memory_pressured: bool,
     memory_budget_bytes: int | None,
     memory_reserved_bytes: int,
@@ -370,7 +373,9 @@ async def heartbeat_worker(
                 active_runs=active_runs,
                 active_handler_counts=active_handler_counts,
                 runs_handled=runs_handled,
-                package_generation=package_generation,
+                # A replacement owner can renew liveness before it has read
+                # the physical worker's package checkpoint.
+                package_generation=func.coalesce(package_generation, ExecutionWorker.package_generation),
                 memory_pressured=memory_pressured,
                 memory_budget_bytes=memory_budget_bytes,
                 memory_reserved_bytes=memory_reserved_bytes,
@@ -391,6 +396,26 @@ async def begin_drain(incarnation_id: UUID, reason: str) -> bool:
             .returning(ExecutionWorker.id)
         )
     return drained is not None
+
+
+async def acknowledge_drain(incarnation_id: UUID) -> None:
+    """Record a remote-owned static worker's settled admission drain."""
+    owner = current_remote_lease_ref()
+    if owner is None or owner.lease.worker_id != incarnation_id:
+        return
+    async with get_liveness_db_context() as db:
+        if not await fence_remote_owner(db, for_update=True):
+            return
+        await db.execute(
+            update(ExecutionWorker)
+            .where(
+                ExecutionWorker.id == incarnation_id,
+                ExecutionWorker.form == "static",
+                ExecutionWorker.state == "draining",
+                ExecutionWorker.drain_acknowledged_at.is_(None),
+            )
+            .values(drain_acknowledged_at=func.now())
+        )
 
 
 async def begin_idle_drain(incarnation_id: UUID) -> bool:
@@ -473,6 +498,7 @@ __all__ = [
     "admit_worker",
     "register_static_worker",
     "mark_static_ready",
+    "acknowledge_drain",
     "begin_drain",
     "begin_idle_drain",
     "claim_next",

@@ -103,6 +103,7 @@ ALLOW_LIST_INLINE_ORG: set[tuple[str, str, str]] = {
     ('routers/usage_reports.py', 'Organization, KnowledgeStorageDaily.organization_id == Organization.id', 'identity-entity scope filter (permanent)'),
     ('routers/websocket.py', '.where((TableOrm.organization_id == caller.ctx.home_organization_id) | TableOrm.organization_id.is_(None))', 'websocket name resolution is limited to the caller home organization plus its shared Global fallback, then rechecked against original-user reach'),
     ('routers/websocket.py', 'return execution is None or execution.organization_id == user.organization_id', 'verified embedded execution-session ownership is an exact persisted-row organization predicate; ordinary callers use the canonical execution-access helper'),
+    ('routers/workload_identities.py', '(target.kind == "integration") != (target.organization_id == "GLOBAL")', 'validates the request target kind against the Global marker without querying or filtering organizations'),
     ('routers/workflows.py', 'forms_query = forms_query.where(Form.organization_id == org_filter)', 'workflows inline cascade; phase 6 migrates'),
     ('routers/workflows.py', 'agents_query = agents_query.where(Agent.organization_id == org_filter)', 'workflows inline cascade; phase 6 migrates'),
     ('routers/workflows.py', 'apps_base_query = apps_base_query.where(Application.organization_id == org_filter)', 'workflows inline cascade; phase 6 migrates'),
@@ -198,6 +199,15 @@ IDENTITY_MODELS: set[str] = {
     # name-cascade resources. shared.home enforces owner/admin/org visibility
     # and filters every resource reference through its own access checks.
     "HomeCollection",
+    # A routine belongs to one user in their home organization. Resolve by
+    # routine ID and ownership, never by a name shared across organizations.
+    "ChatRoutine",
+    # Addressed intake keys each thread by connector owner, workflow, selected
+    # organization and external address. An org/global name lookup would join distinct threads.
+    "AgentConversationAddress",
+    # A source badge is keyed by the exact (organization, connector owner,
+    # subject) of an authorized address. It never resolves by name or cascades.
+    "ChatSourceStyle",
     "Execution",
     "ExecutionMetricsDaily",
     "WorkflowROIDaily",
@@ -205,7 +215,14 @@ IDENTITY_MODELS: set[str] = {
     # telemetry like WorkflowROIDaily, read by date range, never name-resolved.
     "WorkflowRunDaily",
     "KnowledgeStorageDaily",
+    # Reporting facts belong to a measured scope and resource ID, never a name cascade.
+    "ResourceActivityDaily",
+    "TableStorageDaily",
+    "FileStorageDaily",
     "User",
+    # A login credential is looked up by token digest or link ID. Issue and
+    # revoke check the exact recipient organization without scope fallback.
+    "MagicLoginLink",
     "AIUsage",
     # A role-assignment boundary row (which org a user_roles grant applies
     # at). It belongs to an org but is never resolved by name with cascade
@@ -216,6 +233,9 @@ IDENTITY_MODELS: set[str] = {
     # The catalog of archived audit segments: belongs with AuditLog, read by
     # date range and reach, never name-resolved through the cascade.
     "AuditArchiveSegment",
+    # Execution payloads resolve by segment ID with an exact organization
+    # check. Maintenance exports select by completion date, never by name.
+    "PayloadArchiveSegment",
     # A Solution install belongs to a scope (organization_id) but is never
     # resolved by name with cascade — it is identity, like Organization.
     "Solution",

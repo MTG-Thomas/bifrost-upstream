@@ -26,6 +26,8 @@ from src.models.enums import ExecutionStatus
 from src.models.orm.config import SystemConfig
 from src.models.orm.execution_workers import ExecutionWorker
 from src.models.orm.executions import Execution
+from src.models.orm.file_index import FileIndex, SolutionFileIndex
+from src.models.orm.solutions import Solution
 from src.models.orm.work_dispatches import WorkDispatch
 from src.models.orm.workflows import Workflow
 from src.services import work_dispatch
@@ -418,6 +420,25 @@ async def test_a_draining_worker_never_claims(db) -> None:
 
     assert await _claim(worker.id) is None
     assert not await claims.begin_drain(worker.id, "idle")  # once only
+
+
+async def test_chat_routine_waits_for_worker_that_rechecks_authorization(db) -> None:
+    from src.services.execution.agent_run_dispatch import stage_agent_run
+
+    previous = await _static_executor("previous")
+    current = await _static_executor("current")
+    run_id = uuid4()
+    async with db.sessions() as session:
+        stage_agent_run(
+            session, run_id=run_id, context={"trigger_source": "chat.routine"}, message={}
+        )
+        await session.commit()
+
+    assert await claims.claim_next(
+        previous, (("agent.run", 1), ("agent.run", 2)), fits_bytes=GIB, budget_bytes=GIB
+    ) is None
+    claim = await _claim(current)
+    assert claim is not None and claim.subject_id == run_id
 
 
 async def test_unsupported_handler_versions_wait_for_a_compatible_worker(db) -> None:
@@ -1965,6 +1986,15 @@ async def test_a_platform_job_no_executor_can_hold_fails_visibly(db) -> None:
     assert statuses == {large.id: ("failed", "too_large"), small.id: ("queued", None)}
 
 
+def test_too_large_message_shows_exact_bytes_when_mib_values_tie() -> None:
+    from src.services.worker_pool.unfit import too_large_message
+
+    assert too_large_message(3129 * MIB + 1, 3129 * MIB) == (
+        "This work needs 3,280,994,305 bytes of memory. "
+        "The largest executor can hold 3,280,994,304 bytes."
+    )
+
+
 async def test_an_isolated_job_no_pod_can_hold_fails_visibly(db) -> None:
     """Compared with a pod at Largest worker, even before any executor has
     reported; one already placed in Kubernetes is left to its pod."""
@@ -2003,7 +2033,7 @@ async def test_an_isolated_job_no_pod_can_hold_fails_visibly(db) -> None:
     assert rows[large.id] == (
         "failed",
         "too_large",
-        "This work needs 7168 MiB of memory; the largest executor can hold 6144 MiB.",
+        "This work needs 7168 MiB of memory. The largest executor can hold 6144 MiB.",
     )
     assert rows[small.id][:2] == ("queued", None)
     assert rows[placed.id][:2] == ("running", None)
@@ -2241,15 +2271,117 @@ async def test_a_workflow_run_requests_its_learned_peak_or_the_default(db) -> No
             await session.commit()
 
 
+@pytest.mark.parametrize("installed", [False, True], ids=["workspace", "solution"])
+async def test_a_redeployed_entry_source_drops_the_old_learned_peak(db, installed: bool) -> None:
+    path = f"workflows/stale-{uuid4().hex}.py"
+    solution = Solution(id=uuid4(), slug=f"memory-{uuid4().hex[:8]}", name="Memory test") if installed else None
+    workflow = Workflow(
+        id=uuid4(), name=f"stale-{uuid4().hex[:8]}", function_name="main",
+        path=path, type="workflow", is_active=True,
+        solution_id=solution.id if solution else None,
+        learned_memory_bytes=GIB, learned_memory_code_hash="old-digest",
+    )
+    async with db.sessions() as session:
+        if solution:
+            session.add(solution)
+            await session.flush()
+            session.add(SolutionFileIndex(solution_id=solution.id, path=path, content_hash="new-digest"))
+        session.add(workflow)
+        session.add(
+            FileIndex(path=path, content_hash="old-digest" if solution else "new-digest")
+        )
+        await session.commit()
+
+    execution_id = str(uuid4())
+    try:
+        await _publish_pending(
+            execution_id=execution_id, workflow_id=str(workflow.id), parameters={}, org_id=None,
+            user_id="00000000-0000-0000-0000-000000000001", user_name="Dev", user_email="",
+            form_id=None, startup=None, form_inputs={}, embed={}, api_key_id=None,
+            sync=False, is_platform_admin=True, file_path=None, lineage=None,
+        )
+        async with db.sessions() as session:
+            request = await session.scalar(
+                select(WorkDispatch.memory_request_bytes).where(
+                    WorkDispatch.subject_id == UUID(execution_id)
+                )
+            )
+            stored = await session.get(Workflow, workflow.id)
+        assert request == DEFAULT_WORKFLOW_REQUEST_BYTES
+        assert stored.learned_memory_bytes is None
+        assert stored.learned_memory_code_hash == "new-digest"
+    finally:
+        async with db.sessions() as session:
+            await session.execute(
+                delete(WorkDispatch).where(WorkDispatch.subject_id == UUID(execution_id))
+            )
+            await session.execute(
+                delete(Execution).where(Execution.workflow_id == workflow.id)
+            )
+            await session.execute(
+                delete(FileIndex).where(FileIndex.path == path)
+            )
+            await session.execute(delete(Workflow).where(Workflow.id == workflow.id))
+            if solution:
+                await session.execute(delete(Solution).where(Solution.id == solution.id))
+            await session.commit()
+
+
+async def test_a_declared_request_survives_a_source_change(db) -> None:
+    workflow = Workflow(
+        id=uuid4(), name=f"declared-{uuid4().hex[:8]}", function_name="main",
+        path="workflows/declared.py", type="workflow", is_active=True,
+        learned_memory_bytes=GIB, learned_memory_code_hash="old-digest",
+        memory_request_mib=512,
+    )
+    async with db.sessions() as session:
+        session.add(workflow)
+        session.add(
+            FileIndex(path="workflows/declared.py", content_hash="new-digest")
+        )
+        await session.commit()
+
+    execution_id = str(uuid4())
+    try:
+        await _publish_pending(
+            execution_id=execution_id, workflow_id=str(workflow.id), parameters={}, org_id=None,
+            user_id="00000000-0000-0000-0000-000000000001", user_name="Dev", user_email="",
+            form_id=None, startup=None, form_inputs={}, embed={}, api_key_id=None,
+            sync=False, is_platform_admin=True, file_path=None, lineage=None,
+        )
+        async with db.sessions() as session:
+            request = await session.scalar(
+                select(WorkDispatch.memory_request_bytes).where(
+                    WorkDispatch.subject_id == UUID(execution_id)
+                )
+            )
+            stored = await session.get(Workflow, workflow.id)
+        assert request == 512 * MIB
+        assert stored.learned_memory_bytes == GIB
+        assert stored.learned_memory_code_hash == "old-digest"
+    finally:
+        async with db.sessions() as session:
+            await session.execute(delete(WorkDispatch))
+            await session.execute(
+                delete(Execution).where(Execution.workflow_id == workflow.id)
+            )
+            await session.execute(
+                delete(FileIndex).where(FileIndex.path == "workflows/declared.py")
+            )
+            await session.execute(delete(Workflow).where(Workflow.id == workflow.id))
+            await session.commit()
+
+
 # --- replacing Jobs after an upgrade (#1052) ----------------------------------
 
 WARM = replace(POLICY, warm_workers=1, max_workers=4)
 
 
 async def _admitted_job(  # type: ignore[no-untyped-def]
-    sessions, *, version: str | None, launched_by: UUID | None, reserved_for: UUID | None = None
+    sessions, *, version: str | None, launched_by: UUID | None, reserved_for: UUID | None = None,
+    execution_lane: str = "normal",
 ) -> UUID:
-    worker = await _job_worker(sessions, state="ready")
+    worker = await _job_worker(sessions, state="ready", execution_lane=execution_lane)
     async with sessions() as session:
         await session.execute(
             update(ExecutionWorker)
@@ -2548,7 +2680,7 @@ async def test_without_a_warm_minimum_outdated_jobs_drain_at_once(db) -> None:
     assert await _state(db.sessions, outdated) == ("draining", "rotated")
 
 
-async def test_a_full_outdated_pool_drains_one_ready_job_above_the_warm_minimum(db) -> None:
+async def test_a_full_outdated_pool_keeps_busy_workers_until_replacement_is_ready(db) -> None:
     policy = replace(WARM, max_workers=2, warm_workers=1)
     cluster = FakeCluster()
     pool = _controller(cluster, "2.0")
@@ -2562,40 +2694,22 @@ async def test_a_full_outdated_pool_drains_one_ready_job_above_the_warm_minimum(
         )
         await session.commit()
 
+    [replacement] = await _pass(pool, policy)
+    await _admit(db.sessions, replacement, pool_up=False)
     assert await _pass(pool, policy) == []
-    draining = [
-        worker_id
-        for worker_id in outdated
-        if await _state(db.sessions, worker_id) == ("draining", "rotated")
+    assert [await _state(db.sessions, worker_id) for worker_id in outdated] == [
+        ("ready", None), ("ready", None),
     ]
-    assert len(draining) == 1
-    remaining = next(worker_id for worker_id in outdated if worker_id not in draining)
-    assert await _state(db.sessions, remaining) == ("ready", None)
-    async with db.sessions() as session:
-        assert (await session.get(ExecutionWorker, draining[0])).active_runs == 1
+    await _report_budget(replacement, GIB)
+    assert await _pass(pool, policy) == []
+    for worker_id in outdated:
+        assert await _state(db.sessions, worker_id) == ("draining", "rotated")
+        async with db.sessions() as session:
+            assert (await session.get(ExecutionWorker, worker_id)).active_runs == 1
     assert cluster.deleted == []
 
-    assert await _pass(pool, policy) == []
-    assert [
-        worker_id
-        for worker_id in outdated
-        if await _state(db.sessions, worker_id) == ("draining", "rotated")
-    ] == draining
 
-    async with db.sessions() as session:
-        await session.execute(
-            update(ExecutionWorker)
-            .where(ExecutionWorker.id == draining[0])
-            .values(state="retired", active_runs=0)
-        )
-        await session.commit()
-
-    [replacement] = await _pass(pool, policy)
-    assert await _state(db.sessions, replacement) == ("starting", None)
-    assert await _state(db.sessions, remaining) == ("ready", None)
-
-
-async def test_a_full_pool_at_its_warm_minimum_does_not_surge_or_drain(db) -> None:
+async def test_a_full_warm_pool_surges_one_replacement_before_draining(db) -> None:
     policy = replace(WARM, max_workers=2, warm_workers=2)
     pool = _controller(FakeCluster(), "2.0")
     outdated = [
@@ -2603,16 +2717,61 @@ async def test_a_full_pool_at_its_warm_minimum_does_not_surge_or_drain(db) -> No
         await _admitted_job(db.sessions, version="1.0", launched_by=None),
     ]
 
-    assert await _pass(pool, policy) == []
+    [replacement] = await _pass(pool, policy)
+    assert await _state(db.sessions, replacement) == ("starting", None)
     assert [await _state(db.sessions, worker_id) for worker_id in outdated] == [
         ("ready", None),
         ("ready", None),
     ]
+
+    await _admit(db.sessions, replacement)
     assert await _pass(pool, policy) == []
-    assert [await _state(db.sessions, worker_id) for worker_id in outdated] == [
+    draining = [
+        worker_id
+        for worker_id in outdated
+        if await _state(db.sessions, worker_id) == ("draining", "rotated")
+    ]
+    assert len(draining) == 1
+    async with db.sessions() as session:
+        await session.execute(
+            update(ExecutionWorker)
+            .where(ExecutionWorker.id == draining[0])
+            .values(state="retired")
+        )
+        await session.commit()
+
+    [next_replacement] = await _pass(pool, policy)
+    assert await _state(db.sessions, next_replacement) == ("starting", None)
+
+
+async def test_a_full_fast_path_floor_surges_only_a_fast_path_replacement(db) -> None:
+    policy = replace(WARM, max_workers=2, warm_workers=1, reserved_fast_path_workers=1)
+    pool = _controller(FakeCluster(), "2.0")
+    normal = await _admitted_job(db.sessions, version="1.0", launched_by=None)
+    fast_path = await _admitted_job(
+        db.sessions, version="1.0", launched_by=None, execution_lane="fast_path"
+    )
+
+    [replacement] = await _pass(pool, policy)
+    async with db.sessions() as session:
+        worker = await session.get(ExecutionWorker, replacement)
+    assert (worker.state, worker.execution_lane) == ("starting", "fast_path")
+    assert [await _state(db.sessions, worker_id) for worker_id in (normal, fast_path)] == [
         ("ready", None),
         ("ready", None),
     ]
+
+
+async def test_a_draining_rollout_keeps_one_replacement_surge_available(db) -> None:
+    policy = replace(WARM, max_workers=6, warm_workers=1)
+    pool = _controller(FakeCluster(), "2.0")
+    outdated = await _admitted_job(db.sessions, version="1.0", launched_by=None)
+    for _ in range(5):
+        await _job_worker(db.sessions, state="draining")
+
+    [replacement] = await _pass(pool, policy)
+    assert await _state(db.sessions, replacement) == ("starting", None)
+    assert await _state(db.sessions, outdated) == ("ready", None)
 
 
 async def test_an_unmeasured_ready_job_does_not_supply_warm_rotation_capacity(db) -> None:
@@ -2764,6 +2923,10 @@ async def test_the_old_job_serves_until_its_replacement_can_claim(db) -> None:
     [replacement] = await _pass(pool)
     await _admit(db.sessions, replacement, pool_up=False)
 
+    await _pass(pool)
+    assert await _state(db.sessions, outdated) == ("ready", None)
+
+    await _report_budget(replacement, GIB, pressured=True)
     await _pass(pool)
     assert await _state(db.sessions, outdated) == ("ready", None)
 
@@ -2960,3 +3123,14 @@ async def test_worker_registration_stores_handler_names_once_across_versions(db)
     async with db.sessions() as session:
         worker = await session.get(ExecutionWorker, worker_id)
         assert worker.supported_handlers == ["workflow.execute", "agent.run"]
+
+
+def test_worker_job_leaves_cleanup_time_after_custom_physical_grace(monkeypatch) -> None:
+    monkeypatch.setattr("src.services.worker_pool.manifest.WORKER_DRAIN_GRACE_SECONDS", 900)
+    job = build_worker_job_manifest(
+        uuid4(), SETTINGS, SPEC, memory_limit_bytes=3072 * MIB, sized=False
+    )
+    pod = job["spec"]["template"]["spec"]
+    env = {entry["name"]: entry.get("value") for entry in pod["containers"][0]["env"]}
+    assert env["BIFROST_WORKER_DRAIN_GRACE_SECONDS"] == "900"
+    assert pod["terminationGracePeriodSeconds"] == 960

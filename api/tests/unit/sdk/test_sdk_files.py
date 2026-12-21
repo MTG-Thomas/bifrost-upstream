@@ -111,6 +111,14 @@ def _backend(monkeypatch, *, files: dict[tuple[str, str | None], bytes]) -> Magi
             path for (path, tier_scope) in files if tier_scope == scope and path.startswith(prefix)
         )
 
+    async def _stat(path, location, scope=None):
+        from shared.file_access import content_version
+        from src.services.file_backend import BackendFileStat
+
+        content = await _read(path, location, scope)
+        return BackendFileStat(len(content), content_version(content), None)
+
+    backend.stat = AsyncMock(side_effect=_stat)
     backend.read = AsyncMock(side_effect=_read)
     backend.exists = AsyncMock(side_effect=_exists)
     backend.list = AsyncMock(side_effect=_list)
@@ -200,8 +208,19 @@ async def test_read_prefers_solution_tier_over_org_and_global(monkeypatch) -> No
             ("doc.txt", "global"): b"global",
         },
     )
+    activity = AsyncMock()
+    monkeypatch.setattr("src.services.usage_metering.record_resource_activity", activity)
+    caller = _caller(org_id=None)
     result = await sdk_read_file(
-        _caller(), path="doc.txt", location="reports", scope=None
+        caller, path="doc.txt", location="reports", scope=None
+    )
+    activity.assert_awaited_once_with(
+        resource_type="file",
+        resource_id="reports",
+        organization_id=ORG_ID,
+        solution_id=SOLUTION_ID,
+        actor_id=caller.user.user_id,
+        kind="read",
     )
     assert result.content == b"own"
     assert result.binary is False
@@ -216,9 +235,13 @@ async def test_read_falls_through_tiers_in_order(monkeypatch) -> None:
     backend = _backend(
         monkeypatch, files={("doc.txt", "global"): b"shared"}
     )
+    activity = AsyncMock()
+    monkeypatch.setattr("src.services.usage_metering.record_resource_activity", activity)
     result = await sdk_read_file(
         _caller(), path="doc.txt", location="reports", scope=None
     )
+    assert activity.await_args.kwargs["organization_id"] is None
+    assert activity.await_args.kwargs["solution_id"] is None
     assert result.content == b"shared"
     assert [c.kwargs["scope"] for c in backend.read.await_args_list] == [
         str(SOLUTION_ID),
@@ -529,6 +552,14 @@ def _rw_backend(
     async def _exists(path, location, scope=None):
         return (path, scope) in store
 
+    async def _stat(path, location, scope=None):
+        from shared.file_access import content_version
+        from src.services.file_backend import BackendFileStat
+
+        content = await _read(path, location, scope)
+        return BackendFileStat(len(content), content_version(content), None)
+
+    backend.stat = AsyncMock(side_effect=_stat)
     backend.read = AsyncMock(side_effect=_read)
     backend.write = AsyncMock(side_effect=_write)
     backend.delete = AsyncMock(side_effect=_delete)

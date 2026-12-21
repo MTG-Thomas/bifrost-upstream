@@ -14,6 +14,7 @@ from shared.policies.probe import make_seed_admin_bypass
 from shared.claims.preresolve import preresolve_for_policies
 from shared.table_batch_writes import BatchWriteRow, write_table_batch
 from shared.table_documents import query_table_documents
+from src.core.cache import invalidate_all_config
 from src.core.security import decrypt_with_key, derive_fernet_key
 from src.models.enums import ConfigType
 from src.models.orm.config import Config
@@ -30,7 +31,7 @@ from src.models.contracts.export_import import (
     OAuthProviderExportItem, TableExportFile, TableExportItem,
 )
 from src.services.authorization.enforce import Caller, require_permission, user_reach, permitted_organizations
-from src.services.access_check_policies import enforced_policy_principal
+from src.services.access_check_policies import policy_principal_at_target
 from src.services.table_policy_loader import load_resolved_table_policies
 from src.core.pubsub import publish_table_invalidated
 from src.repositories.integrations import retype_integration_config_values
@@ -588,6 +589,7 @@ async def import_configs(
 
     target_override, force_global = _parse_target_org(target_organization_id)
     result = ImportResult(entity_type="configs")
+    config_scopes_touched: set[str | None] = set()
 
     for item in export_data.items:
         previous_counts = (result.created, result.updated, result.skipped, len(result.details))
@@ -672,6 +674,9 @@ async def import_configs(
                     )
                     result.created += 1
                     result.details.append(ImportResultItem(name=item.key, status="created"))
+
+            if integration_id is None and (existing is None or replace_existing):
+                config_scopes_touched.add(str(org_id) if org_id is not None else None)
         except HTTPException:
             raise
         except Exception as e:
@@ -681,6 +686,8 @@ async def import_configs(
             result.details.append(ImportResultItem(name=item.key, status="error", error=str(e)))
 
     await db.commit()
+    for org_id_str in config_scopes_touched:
+        await invalidate_all_config(org_id_str)
     return result
 
 
@@ -1189,7 +1196,7 @@ async def _preflight_integration(db, caller: Caller, item: IntegrationExportItem
 
 
 async def _write_imported_documents(db, caller: Caller, table: Table, documents: list[DocumentExportItem]) -> None:
-    principal = await enforced_policy_principal(db, caller.principal)
+    principal = await policy_principal_at_target(db, caller.principal, table.organization_id)
     policies = await load_resolved_table_policies(table, db)
     await preresolve_for_policies(principal, policies, db, table.organization_id, table.solution_id)
     actor = str(caller.principal.user_id)

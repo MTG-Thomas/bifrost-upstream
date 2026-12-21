@@ -5,6 +5,18 @@ import { toast } from "sonner";
 
 import { OAuthProviderEditor } from "./OAuthProviderEditor";
 
+const { mockGetAssertionSources, mockDiscoverPersonalClient } = vi.hoisted(() => ({
+	mockGetAssertionSources: vi.fn(),
+	mockDiscoverPersonalClient: vi.fn(),
+}));
+
+vi.mock("@/lib/api-client", () => ({
+	apiClient: {
+		GET: mockGetAssertionSources,
+		POST: mockDiscoverPersonalClient,
+	},
+}));
+
 vi.mock("@/lib/clipboard", () => ({
 	copyToClipboard: vi.fn(),
 }));
@@ -16,11 +28,19 @@ vi.mock("sonner", () => ({
 	},
 }));
 
+const personalClientId =
+	window.location.origin +
+	"/api/integrations/integration-1/personal/oauth/client-metadata.json";
+const personalRedirectUri =
+	window.location.origin + "/oauth/personal/integration-1";
+
 describe("OAuthProviderEditor", () => {
 	beforeEach(() => {
 		vi.mocked(copyToClipboard).mockResolvedValue(true);
 		vi.mocked(toast.success).mockClear();
 		vi.mocked(toast.error).mockClear();
+		mockGetAssertionSources.mockResolvedValue({ data: [] });
+		mockDiscoverPersonalClient.mockReset();
 	});
 
 	it("renders the redirect guidance with an accessible copy button", async () => {
@@ -146,6 +166,325 @@ describe("OAuthProviderEditor", () => {
 		);
 	});
 
+	it("discovers a Bifrost Client Identity for a personal-enabled integration", async () => {
+		mockDiscoverPersonalClient.mockResolvedValue({
+			data: {
+				client_id: personalClientId,
+				authorization_url: "https://issuer.example.com/authorize",
+				token_url: "https://issuer.example.com/token",
+				redirect_uri: personalRedirectUri,
+			},
+			error: undefined,
+		});
+		const onSubmit = vi.fn();
+		const { user } = renderWithProviders(
+			<>
+				<OAuthProviderEditor
+					flowType="authorization_code"
+					personalOAuthEnabled
+					integrationId="integration-1"
+					onSubmit={onSubmit}
+					formId="oauth-provider-form"
+				/>
+				<button type="submit" form="oauth-provider-form">
+					Save
+				</button>
+			</>,
+		);
+
+		expect(
+			screen.getByRole("switch", { name: "Use Bifrost Client Identity" }),
+		).toBeChecked();
+		await user.type(
+			screen.getByLabelText("Issuer URL"),
+			"https://issuer.example.com",
+		);
+		await user.click(
+			screen.getByRole("button", { name: "Discover Bifrost Client Identity" }),
+		);
+
+		expect(mockDiscoverPersonalClient).toHaveBeenCalledWith(
+			"/api/integrations/{integration_id}/personal/oauth/discover",
+			{
+				params: { path: { integration_id: "integration-1" } },
+				body: { issuer: "https://issuer.example.com" },
+			},
+		);
+		expect(
+			await screen.findByText("Bifrost Client Identity is ready."),
+		).toBeInTheDocument();
+		expect(screen.queryByLabelText("Client Secret")).not.toBeInTheDocument();
+		const authorization = screen.getByLabelText(/authorization url/i);
+		const token = screen.getByLabelText(/token url/i);
+		expect(authorization).toHaveValue("https://issuer.example.com/authorize");
+		expect(token).toHaveValue("https://issuer.example.com/token");
+		await user.clear(authorization);
+		await user.paste("https://issuer.example.com/{entity_id}/authorize");
+		await user.clear(token);
+		await user.paste("https://issuer.example.com/{entity_id}/token");
+		expect(screen.getByLabelText("OAuth Resource URL (Optional)")).toBeInTheDocument();
+		await user.type(
+			screen.getByLabelText("OAuth Resource URL (Optional)"),
+			"https://api.example.com",
+		);
+		await user.type(
+			screen.getByLabelText("Scopes (comma or space separated)"),
+			"openid profile",
+		);
+
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		expect(onSubmit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				client_id: personalClientId,
+				client_secret: "",
+				authorization_url: "https://issuer.example.com/{entity_id}/authorize",
+				token_url: "https://issuer.example.com/{entity_id}/token",
+				audience: "https://api.example.com",
+				scopes: "openid profile",
+			}),
+		);
+	});
+
+	it("invalidates discovered client metadata when the issuer changes", async () => {
+		mockDiscoverPersonalClient.mockResolvedValue({
+			data: {
+				client_id: personalClientId,
+				authorization_url: "https://issuer.example.com/authorize",
+				token_url: "https://issuer.example.com/token",
+				redirect_uri: personalRedirectUri,
+			},
+			error: undefined,
+		});
+		const onSubmit = vi.fn();
+		const { user } = renderWithProviders(
+			<>
+				<OAuthProviderEditor
+					flowType="authorization_code"
+					personalOAuthEnabled
+					integrationId="integration-1"
+					onSubmit={onSubmit}
+					formId="oauth-provider-form"
+				/>
+				<button type="submit" form="oauth-provider-form">
+					Save
+				</button>
+			</>,
+		);
+
+		expect(
+			screen.getByRole("switch", { name: "Use Bifrost Client Identity" }),
+		).toBeChecked();
+		const issuer = screen.getByLabelText("Issuer URL");
+		await user.type(issuer, "https://issuer.example.com");
+		await user.click(
+			screen.getByRole("button", { name: "Discover Bifrost Client Identity" }),
+		);
+		await screen.findByText("Bifrost Client Identity is ready.");
+
+		await user.type(issuer, "/different");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+
+		expect(onSubmit).not.toHaveBeenCalled();
+		expect(
+			await screen.findByText(
+				"Discover the Bifrost Client Identity before saving this connection.",
+			),
+		).toBeInTheDocument();
+	});
+
+	it("clears discovered metadata when switching back to a registered client", async () => {
+		mockDiscoverPersonalClient.mockResolvedValue({
+			data: {
+				client_id: personalClientId,
+				authorization_url: "https://issuer.example.com/authorize",
+				token_url: "https://issuer.example.com/token",
+				redirect_uri: personalRedirectUri,
+			},
+			error: undefined,
+		});
+		const { user } = renderWithProviders(
+			<OAuthProviderEditor
+				flowType="authorization_code"
+				personalOAuthEnabled
+				integrationId="integration-1"
+				onSubmit={vi.fn()}
+			/>,
+		);
+
+		const toggle = screen.getByRole("switch", {
+			name: "Use Bifrost Client Identity",
+		});
+		expect(toggle).toBeChecked();
+		await user.type(
+			screen.getByLabelText("Issuer URL"),
+			"https://issuer.example.com",
+		);
+		await user.click(
+			screen.getByRole("button", { name: "Discover Bifrost Client Identity" }),
+		);
+		await screen.findByText("Bifrost Client Identity is ready.");
+
+		await user.click(toggle);
+		expect(screen.getByLabelText("Client ID *")).toHaveValue("");
+	});
+
+	it("keeps the personal callback visible for an existing Bifrost Client Identity", () => {
+		renderWithProviders(
+			<OAuthProviderEditor
+				flowType="authorization_code"
+				personalOAuthEnabled
+				integrationId="integration-1"
+				isEditMode
+				initialValues={{
+					client_id: personalClientId,
+					authorization_url: "https://issuer.example.com/{tenant}/authorize",
+					token_url: "https://issuer.example.com/{tenant}/token",
+				}}
+				onSubmit={vi.fn()}
+			/>,
+		);
+
+		expect(
+			screen.getByText(personalRedirectUri),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText("Bifrost Client Identity is ready."),
+		).toBeInTheDocument();
+	});
+
+	it("does not offer Bifrost Client Identity for an existing registered client", () => {
+		renderWithProviders(
+			<OAuthProviderEditor
+				flowType="authorization_code"
+				personalOAuthEnabled
+				integrationId="integration-1"
+				redirectUri="https://bifrost.example/oauth/shared"
+				isEditMode
+				initialValues={{
+					client_id: "existing-client-id",
+					authorization_url: "https://issuer.example.com/authorize",
+					token_url: "https://issuer.example.com/token",
+				}}
+				onSubmit={vi.fn()}
+			/>,
+		);
+
+		expect(screen.getByText(personalRedirectUri)).toBeInTheDocument();
+		expect(screen.getByText("https://bifrost.example/oauth/shared")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("switch", { name: "Use Bifrost Client Identity" }),
+		).not.toBeInTheDocument();
+	});
+
+	it("selects a deployment-managed identity and submits its source binding", async () => {
+		const onSubmit = vi.fn();
+		mockGetAssertionSources.mockResolvedValue({
+			data: [
+				{
+					id: "entra-attendance",
+					name: "Teams Attendance",
+					client_id: "registered-client-id",
+					token_endpoint: "https://login.example.test/token",
+					scope: "https://graph.example.test/.default",
+				},
+			],
+		});
+		const { user } = renderWithProviders(
+			<>
+				<OAuthProviderEditor
+					flowType="client_credentials"
+					flowTypeSwitchable={false}
+					onSubmit={onSubmit}
+					formId="oauth-provider-form"
+				/>
+				<button type="submit" form="oauth-provider-form">
+					Verify and Save
+				</button>
+			</>,
+		);
+
+		await screen.findByText(
+			"Use a client secret unless your deployment administrator registered a workload identity source.",
+		);
+		await user.click(screen.getByLabelText("Client Authentication"));
+		await user.click(screen.getByRole("option", { name: "Workload JWT" }));
+		await user.click(screen.getByLabelText("Identity Source"));
+		await user.click(
+			screen.getByRole("option", { name: "Teams Attendance" }),
+		);
+
+		expect(screen.getByLabelText("Client ID")).toHaveValue(
+			"registered-client-id",
+		);
+		expect(screen.getByLabelText("Token Endpoint")).toHaveValue(
+			"https://login.example.test/token",
+		);
+		expect(screen.getByLabelText("Scope")).toHaveValue(
+			"https://graph.example.test/.default",
+		);
+		expect(screen.getByLabelText("Client ID")).toHaveAttribute(
+			"readonly",
+		);
+		expect(
+			screen.getByText(
+				"Bifrost verifies this deployment-managed identity before saving the connection.",
+			),
+		).toBeInTheDocument();
+
+		await user.click(screen.getByRole("button", { name: "Verify and Save" }));
+		expect(onSubmit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				assertion_source_id: "entra-attendance",
+				client_id: "registered-client-id",
+				client_secret: "",
+				token_url: "https://login.example.test/token",
+				scopes: "https://graph.example.test/.default",
+			}),
+		);
+	});
+
+	it("shows an unavailable saved identity source without discarding its selection", async () => {
+		const { user } = renderWithProviders(
+			<OAuthProviderEditor
+				flowType="client_credentials"
+				flowTypeSwitchable={false}
+				initialValues={{
+					assertion_source_id: "removed-source",
+					assertion_source_name: "Retired Teams Identity",
+				}}
+				onSubmit={vi.fn()}
+			/>,
+		);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Identity Source Unavailable",
+		);
+		await user.click(screen.getByLabelText("Identity Source"));
+		expect(
+			screen.getByRole("option", {
+				name: /Identity Source Unavailable — Retired Teams Identity/,
+			}),
+		).toHaveAttribute("data-disabled");
+	});
+
+	it("keeps Client Secret available when the identity source lookup fails", async () => {
+		mockGetAssertionSources.mockRejectedValue(new Error("deployment unavailable"));
+		renderWithProviders(
+			<OAuthProviderEditor
+				flowType="client_credentials"
+				flowTypeSwitchable={false}
+				onSubmit={vi.fn()}
+			/>,
+		);
+
+		expect(
+			await screen.findByText(
+				"Could not load identity sources. Client Secret remains available; try again before switching authentication methods.",
+			),
+		).toBeInTheDocument();
+		expect(screen.getByLabelText(/Client Secret/)).toBeInTheDocument();
+	});
+
 	it("offers workload identity only when explicitly enabled", async () => {
 		const { user } = renderWithProviders(
 			<OAuthProviderEditor
@@ -155,11 +494,11 @@ describe("OAuthProviderEditor", () => {
 			/>,
 		);
 
-		await user.click(screen.getByRole("combobox"));
+		await user.click(screen.getByRole("combobox", { name: /OAuth Flow Type/ }));
 		expect(
-			screen.getByRole("option", { name: "Workload Identity" }),
+			screen.getByRole("option", { name: "SDK-Managed Workload Identity" }),
 		).toBeInTheDocument();
-		await user.click(screen.getByRole("option", { name: "Workload Identity" }));
+		await user.click(screen.getByRole("option", { name: "SDK-Managed Workload Identity" }));
 
 		expect(screen.getByLabelText("Tenant ID")).toBeInTheDocument();
 		expect(screen.queryByLabelText(/client secret/i)).not.toBeInTheDocument();
@@ -180,13 +519,13 @@ describe("OAuthProviderEditor", () => {
 				onSubmit={vi.fn()}
 			/>,
 		);
-		await user.click(screen.getByRole("combobox"));
+		await user.click(screen.getByRole("combobox", { name: /OAuth Flow Type/ }));
 		await user.click(
-			screen.getByRole("option", { name: "Workload Identity" }),
+			screen.getByRole("option", { name: "SDK-Managed Workload Identity" }),
 		);
 		expect(
 			screen.getByText(
-				"Switching to Workload Identity removes this connection’s stored OAuth credentials. Workflows must use their provider SDK.",
+				"Switching to SDK-Managed Workload Identity removes this connection’s stored OAuth credentials. Workflows must use their provider SDK.",
 			),
 		).toBeInTheDocument();
 	});
@@ -202,3 +541,8 @@ describe("OAuthProviderEditor", () => {
 	});
 
 });
+
+
+vi.mock("@/services/authorization", () => ({
+	useAuthorization: () => ({ canAt: () => false }),
+}));

@@ -11,9 +11,13 @@ import { ListPageHeader } from "@/components/layout/ListPageHeader";
 import { navigationSelectionClasses } from "@/components/layout/navigationStyles";
 import { PageWorkspace } from "@/components/layout/PageWorkspace";
 import { Button } from "@/components/ui/button";
+import { WorkloadIdentities } from "@/pages/settings/WorkloadIdentities";
+import { useAuthorization } from "@/services/authorization";
+import { GLOBAL_TARGET } from "@/lib/authorization";
 import { WorkflowKeys } from "@/pages/settings/WorkflowKeys";
 import { Branding } from "@/pages/settings/Branding";
 import { AppEmbeddingSettings } from "@/pages/settings/AppEmbeddingSettings";
+import { MagicLoginSettings } from "@/pages/settings/MagicLoginSettings";
 import { OAuth } from "@/pages/settings/OAuth";
 import { GitHub } from "@/pages/settings/GitHub";
 import { AIModelSettings } from "@/pages/settings/AIModelSettings";
@@ -130,10 +134,22 @@ const settingsSections: SettingsSection[] = [
 				content: OAuth,
 			},
 			{
+				value: "magic-login-links",
+				label: "Magic Login Links",
+				icon: Key,
+				content: MagicLoginSettings,
+			},
+			{
 				value: "app-embedding",
 				label: "App Embedding",
 				icon: Shield,
 				content: AppEmbeddingSettings,
+			},
+			{
+				value: "workload-identities",
+				label: "Workload Identities",
+				icon: Key,
+				content: WorkloadIdentities,
 			},
 			{
 				value: "workflow-keys",
@@ -194,7 +210,13 @@ export function Settings() {
 	const requestedTab = location.pathname.split("/settings/")[1];
 
 	// Scaling and job concurrency apply to every worker provider.
-	const sections = allSettingsSections;
+	const { canAt } = useAuthorization();
+	const canManageWorkloadIdentities = canAt("workloadidentities.readwrite", GLOBAL_TARGET);
+	const sections = canManageWorkloadIdentities || requestedTab === "workload-identities"
+		? allSettingsSections
+		: allSettingsSections.map((section) => section.id === "security"
+			? { ...section, items: section.items.filter((item) => item.value !== "workload-identities") }
+			: section);
 	const currentTab = sections.some((section) =>
 		section.items.some((item) => item.value === requestedTab),
 	)

@@ -16,6 +16,7 @@ import {
 	getChatModelProfiles,
 	type ChatModelProfileId,
 } from "@/services/chatModels";
+import { deriveActiveRun } from "@/lib/chat-runtime";
 import { useChatStore } from "@/stores/chatStore";
 
 // Re-export types for convenience
@@ -114,13 +115,25 @@ export async function deleteConversation(
 }
 
 /** Get messages for a conversation */
+interface MessageWindowOptions {
+	beforeSequence?: number;
+	limit?: number;
+}
+
 export async function getMessages(
 	conversationId: string,
+	{ beforeSequence, limit }: MessageWindowOptions = {},
 ): Promise<MessagePublic[]> {
 	const { data, error } = await apiClient.GET(
 		"/api/chat/conversations/{conversation_id}/messages",
 		{
-			params: { path: { conversation_id: conversationId } },
+			params: {
+				path: { conversation_id: conversationId },
+				query: {
+					before_sequence: beforeSequence,
+					limit,
+				},
+			},
 		},
 	);
 	if (error)
@@ -169,9 +182,33 @@ export function useAgent(agentId: string | undefined) {
 		{ enabled: !!agentId },
 	);
 }
-/** Hook to fetch all conversations */
-export function useConversations() {
-	return $api.useQuery("get", "/api/chat/conversations", {});
+/** Hook to fetch conversations, with optional saved-work records beyond recents. */
+export function useConversations({
+	includeIds,
+	spaceId,
+}: {
+	includeIds?: string[];
+	spaceId?: string | null;
+} = {}) {
+	return $api.useQuery("get", "/api/chat/conversations", {
+		params: {
+			query: {
+				include_ids: includeIds?.length ? includeIds : undefined,
+				space_id: spaceId ?? undefined,
+			},
+		},
+	});
+}
+
+// A draft gets a client ID before POST /chat/runs creates the conversation.
+// Neither detail nor message history exists until the first turn is accepted.
+function useHistoryEnabled(conversationId: string | undefined) {
+	return useChatStore((state) => {
+		if (!conversationId) return false;
+		const projection = state.projectionsByConversation[conversationId];
+		return !projection?.messages[0]?.is_optimistic ||
+			deriveActiveRun(projection)?.status !== "pending";
+	});
 }
 
 /** Hook to fetch a specific conversation */
@@ -180,7 +217,7 @@ export function useConversation(conversationId: string | undefined) {
 		"get",
 		"/api/chat/conversations/{conversation_id}",
 		{ params: { path: { conversation_id: conversationId ?? "" } } },
-		{ enabled: !!conversationId },
+		{ enabled: useHistoryEnabled(conversationId) },
 	);
 }
 
@@ -190,7 +227,7 @@ export function useMessages(conversationId: string | undefined) {
 		"get",
 		"/api/chat/conversations/{conversation_id}/messages",
 		{ params: { path: { conversation_id: conversationId ?? "" } } },
-		{ enabled: !!conversationId },
+		{ enabled: useHistoryEnabled(conversationId) },
 	);
 }
 
@@ -220,6 +257,7 @@ export function useCreateConversation() {
 				title: data.title ?? null,
 				updated_at: data.updated_at ?? new Date().toISOString(),
 				last_message_preview: null,
+				read_only: false,
 			};
 			addConversation(summary);
 			setActiveConversation(data.id);

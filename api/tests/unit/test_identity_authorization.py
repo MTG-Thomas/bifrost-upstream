@@ -8,10 +8,8 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
-import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import delete, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
 
 import shared.account_guards as account_guards
 from shared.builtin_roles import (
@@ -34,23 +32,6 @@ from src.services.user_role_assignments import RoleAssignmentError
 from tests.helpers.authorization import admin_caller
 
 pytestmark = pytest.mark.asyncio
-
-
-@pytest_asyncio.fixture
-async def committable_db_session(async_engine):
-    """Session for tests that call services which commit their own transaction."""
-    async with async_engine.connect() as connection:
-        transaction = await connection.begin()
-        async with AsyncSession(
-            bind=connection,
-            expire_on_commit=False,
-            join_transaction_mode="create_savepoint",
-        ) as session:
-            try:
-                yield session
-            finally:
-                await session.rollback()
-                await transaction.rollback()
 
 
 def _delegate(
@@ -556,6 +537,21 @@ class TestRoleDelete:
         assert exc_info.value.status_code == 409
         assert "base role of 1 user" in exc_info.value.detail
 
+    async def test_role_with_an_inclusion_cannot_be_deleted(self, db_session) -> None:
+        from shared.sdk_roles import RoleServiceError, delete_role
+        from src.models.orm.users import RoleInclusion
+
+        parent, included = await _role(db_session), await _role(db_session)
+        db_session.add(RoleInclusion(role_id=parent.id, included_role_id=included.id))
+        await db_session.flush()
+
+        with pytest.raises(RoleServiceError) as exc_info:
+            await delete_role(db_session, role_id=parent.id)
+        assert (exc_info.value.status_code, exc_info.value.detail) == (
+            409,
+            "Remove this role's inclusions before deleting it",
+        )
+
 
 class TestRolePermissions:
     async def test_ordinary_caller_cannot_add_privileged_identity_permission(self, db_session) -> None:
@@ -610,12 +606,28 @@ class TestRolePermissions:
         )
         assert response.permissions == []
 
-    async def test_identity_edit_keeps_other_permissions(self, db_session) -> None:
+    async def test_inherited_privileged_power_requires_global_access_to_edit(self, db_session) -> None:
+        from src.models.orm.users import RoleInclusion
+        from src.services.role_permissions import RolePermissionError, replace_identity_permissions
+
+        parent, included = await _role(db_session), await _role(db_session, "users.impersonate")
+        db_session.add(RoleInclusion(role_id=parent.id, included_role_id=included.id))
+        await db_session.flush()
+
+        with pytest.raises(RolePermissionError) as exc_info:
+            await replace_identity_permissions(
+                db_session, caller=_delegate(), role_id=parent.id, permissions=[]
+            )
+        assert exc_info.value.status_code == 403
+
+    @pytest.mark.parametrize("runtime_permissions", [None, []])
+    async def test_legacy_edit_keeps_other_permissions(self, db_session, runtime_permissions) -> None:
         from src.services.role_permissions import get_role_permissions, replace_identity_permissions
 
         role = await _role(db_session, "agents.readwrite", "users.read")
         response = await replace_identity_permissions(
-            db_session, caller=admin_caller(), role_id=role.id, permissions=["users.readwrite", "organizations.read"]
+            db_session, caller=admin_caller(), role_id=role.id,
+            permissions=["users.readwrite", "organizations.read"], runtime_permissions=runtime_permissions,
         )
         assert await get_role_permissions(db_session, role_id=role.id) == {
             "agents.readwrite",
@@ -623,20 +635,41 @@ class TestRolePermissions:
             "organizations.read",
         }
         items = {item.permission: item for item in response.permissions}
-        assert items["agents.readwrite"].editable is False
+        assert items["agents.readwrite"].editable
         assert items["users.readwrite"].editable and items["users.readwrite"].privileged
         assert not items["organizations.read"].privileged
 
-    async def test_non_identity_permissions_are_refused(self, db_session) -> None:
+    @pytest.mark.parametrize("permission", ["agents.readwrite", "secrets.read", "userlifecycle.read"])
+    async def test_legacy_identity_update_only_accepts_identity_vocabulary(self, db_session, permission) -> None:
         from src.services.role_permissions import RolePermissionError, replace_identity_permissions
 
         role = await _role(db_session)
-        for permission in ("agents.readwrite", "secrets.read", "userlifecycle.read"):
-            with pytest.raises(RolePermissionError) as exc_info:
-                await replace_identity_permissions(db_session, caller=admin_caller(), role_id=role.id, permissions=[permission])
-            assert exc_info.value.status_code == 422, permission
+        with pytest.raises(RolePermissionError) as exc_info:
+            await replace_identity_permissions(db_session, caller=admin_caller(), role_id=role.id, permissions=[permission])
+        assert exc_info.value.status_code == 422
 
-    async def test_builtin_roles_are_read_only(self, db_session) -> None:
+    async def test_privileged_grant_requires_platform_privileged_access(self, db_session) -> None:
+        from src.services.role_permissions import RolePermissionError, replace_identity_permissions
+
+        role = await _role(db_session)
+        with pytest.raises(RolePermissionError) as exc_info:
+            await replace_identity_permissions(
+                db_session, caller=_delegate(), role_id=role.id, grants=["repository.readwrite"]
+            )
+        assert exc_info.value.status_code == 403
+
+        response = await replace_identity_permissions(
+            db_session,
+            caller=_delegate(
+                ({"privilegedaccess.readwrite"}, (Boundary(BoundaryKind.PLATFORM),)),
+            ),
+            role_id=role.id,
+            grants=["repository.readwrite"],
+        )
+        assert [item.permission for item in response.permissions] == ["repository.readwrite"]
+
+    @pytest.mark.parametrize("request_body", [{"permissions": []}, {"grants": []}])
+    async def test_builtin_roles_are_read_only(self, db_session, request_body) -> None:
         from src.services.role_permissions import (
             RolePermissionError,
             describe_role_permissions,
@@ -644,11 +677,14 @@ class TestRolePermissions:
         )
 
         with pytest.raises(RolePermissionError) as exc_info:
-            await replace_identity_permissions(db_session, caller=admin_caller(), role_id=PLATFORM_OPERATOR_ROLE_ID, permissions=[])
+            await replace_identity_permissions(db_session, caller=admin_caller(), role_id=PLATFORM_OPERATOR_ROLE_ID, **request_body)
         assert exc_info.value.status_code == 409
         described = await describe_role_permissions(db_session, role_id=PLATFORM_OPERATOR_ROLE_ID)
         assert described.is_builtin
-        assert not any(item.editable for item in described.permissions + described.identity_permissions)
+        assert not any(
+            item.editable
+            for item in described.permissions + described.identity_permissions + described.grantable_permissions
+        )
 
     async def test_role_with_external_holders_cannot_gain_a_privileged_permission(self, db_session) -> None:
         from src.models import UserRole
@@ -682,6 +718,33 @@ class TestRolePermissions:
             )
         assert exc_info.value.status_code == 409
 
+    async def test_included_role_cannot_elevate_an_externally_held_parent(self, db_session) -> None:
+        from src.models import UserRole
+        from src.models.orm.users import RoleInclusion
+        from src.services.role_permissions import RolePermissionError, set_role_permissions
+
+        org = await _org(db_session)
+        external = await _user(db_session, org.id, external=True)
+        parent, included = await _role(db_session), await _role(db_session)
+        db_session.add_all(
+            [
+                RoleInclusion(role_id=parent.id, included_role_id=included.id),
+                UserRole(user_id=external.id, role_id=parent.id, assigned_by="test"),
+            ]
+        )
+        await db_session.flush()
+
+        with pytest.raises(RolePermissionError) as exc_info:
+            await set_role_permissions(
+                db_session,
+                role_id=included.id,
+                permissions=frozenset({"configs.readwrite"}),
+            )
+        assert (exc_info.value.status_code, exc_info.value.detail) == (
+            409,
+            "External users cannot hold privileged roles",
+        )
+
     async def test_permission_elevation_rechecks_an_external_transition_that_commits_while_waiting_for_the_role_lock(
         self, db_session, async_session_factory, monkeypatch
     ) -> None:
@@ -707,14 +770,16 @@ class TestRolePermissions:
                 await external_session.flush()
 
                 lock_attempted = asyncio.Event()
-                original_lock = account_guards._lock_roles
+                from shared import role_membership
 
-                async def observe_lock_attempt(session, role_ids):
-                    if session is permission_session:
+                original_lock = role_membership.lock_role_graph
+
+                async def observe_lock_attempt(session, *, exclusive=False):
+                    if session is permission_session and exclusive:
                         lock_attempted.set()
-                    await original_lock(session, role_ids)
+                    await original_lock(session, exclusive=exclusive)
 
-                monkeypatch.setattr(account_guards, "_lock_roles", observe_lock_attempt)
+                monkeypatch.setattr(role_membership, "lock_role_graph", observe_lock_attempt)
                 elevation = asyncio.create_task(
                     set_role_permissions(
                         permission_session,
@@ -763,14 +828,16 @@ class TestRolePermissions:
                 await assignment_session.flush()
 
                 lock_attempted = asyncio.Event()
-                original_lock = account_guards._lock_roles
+                from shared import role_membership
 
-                async def observe_lock_attempt(session, role_ids):
-                    if session is permission_session:
+                original_lock = role_membership.lock_role_graph
+
+                async def observe_lock_attempt(session, *, exclusive=False):
+                    if session is permission_session and exclusive:
                         lock_attempted.set()
-                    await original_lock(session, role_ids)
+                    await original_lock(session, exclusive=exclusive)
 
-                monkeypatch.setattr(account_guards, "_lock_roles", observe_lock_attempt)
+                monkeypatch.setattr(role_membership, "lock_role_graph", observe_lock_attempt)
                 elevation = asyncio.create_task(
                     set_role_permissions(
                         permission_session,
@@ -837,6 +904,27 @@ class TestRoleAssignments:
             )
         assert exc_info.value.status_code == 409
         assert "External users" in exc_info.value.detail
+
+    async def test_external_user_cannot_receive_a_role_that_inherits_privilege(self, db_session) -> None:
+        from src.models.orm.users import RoleInclusion
+        from src.services.user_role_assignments import RoleAssignmentError
+
+        external = await _user(db_session, PROVIDER_ORG_ID, external=True)
+        parent, included = await _role(db_session), await _role(db_session, "configs.readwrite")
+        db_session.add(RoleInclusion(role_id=parent.id, included_role_id=included.id))
+        await db_session.flush()
+
+        with pytest.raises(RoleAssignmentError) as exc_info:
+            await self._put(
+                db_session,
+                admin_caller(),
+                external,
+                additional=[{"role_id": parent.id}],
+            )
+        assert (exc_info.value.status_code, exc_info.value.detail) == (
+            409,
+            "External users cannot hold privileged roles",
+        )
 
     async def test_assignable_roles_say_where_each_may_apply(self, db_session) -> None:
         from src.services.user_role_assignments import get_role_assignments
@@ -1342,10 +1430,9 @@ class TestRoleAssignments:
             await self._put(db_session, admin_caller(user_id=user.id), user, additional=[])
         assert exc_info.value.status_code == 409
 
-    async def test_assign_users_to_role_writes_the_default_boundary(self, committable_db_session) -> None:
+    async def test_assign_users_to_role_writes_the_default_boundary(self, db_session) -> None:
         from shared.sdk_roles import assign_users_to_role
 
-        db_session = committable_db_session
         org = await _org(db_session)
         user = await _user(db_session, org.id)
         role = await _role(db_session)

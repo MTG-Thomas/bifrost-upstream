@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     Base64Bytes,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SecretStr,
@@ -17,6 +19,23 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+
+def _normalize_query_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError("Timestamp is out of range in UTC") from exc
+
+
+# Keep accepting offsetless timestamps and date-only values from existing clients.
+UtcQueryDatetime = Annotated[datetime, AfterValidator(_normalize_query_datetime)]
+# Execution logs have historically accepted Python's ISO 8601 forms, including compact ones.
+IsoUtcQueryDatetime = Annotated[
+    UtcQueryDatetime, BeforeValidator(datetime.fromisoformat, json_schema_input_type=str)
+]
 
 
 SEMVER_PATTERN = (
@@ -35,6 +54,7 @@ class GitAppManifestRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     public: bool = False
     workflows: bool = False
+    allow_workspace_write: bool = False
 
 
 class GitAppExistingRequest(BaseModel):
@@ -44,6 +64,7 @@ class GitAppExistingRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=100)
     private_key: SecretStr
     client_secret: SecretStr
+    allow_workspace_write: bool = False
 
 
 class GitAppSetupRequest(BaseModel):
@@ -61,6 +82,7 @@ class GitAppInstallationRequest(GitAppSetupRequest):
 
 class GitAppRepositoryRequest(GitAppInstallationRequest):
     repository_id: int = Field(gt=0)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class GitAppInstallation(BaseModel):
@@ -102,6 +124,19 @@ class GitAppReuseRequest(BaseModel):
     organization_id: UUID | None = None
 
 
+class GitAppWebhookSetupRequest(BaseModel):
+    source_id: UUID
+    webhook_secret: SecretStr = Field(min_length=20, max_length=256)
+    organization_id: UUID | None = None
+
+
+class SolutionTokenRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    repository: str = Field(min_length=3, max_length=256)
+    token: SecretStr = Field(min_length=1)
+    organization_id: UUID | None = None
+
+
 class SolutionGitSource(BaseModel):
     id: UUID
     app_name: str
@@ -109,10 +144,51 @@ class SolutionGitSource(BaseModel):
     organization_id: UUID | None
     enabled: bool
     repositories: list[GitAppRepository]
+    # Defaults make encrypted source rows created before named connections
+    # readable without a data migration.
+    name: str | None = None
+    can_write: bool = False
+    workspace_bound: bool = False
+    webhook_enabled: bool = False
+    auth_kind: Literal["app", "pat"] = "app"
+
+
+class GitAppWebhookSetupResponse(BaseModel):
+    source: SolutionGitSource
+    webhook_url: str
 
 
 class SolutionGitSources(BaseModel):
     sources: list[SolutionGitSource]
+
+
+class GitHubConnections(BaseModel):
+    connections: list[SolutionGitSource]
+
+
+class GitHubConnectionUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class GitHubWorkspaceConnectionRequest(BaseModel):
+    repository: str = Field(min_length=1, max_length=200)
+
+
+class SolutionGitReference(BaseModel):
+    name: str
+    value: str
+    protected: bool | None = None
+    tag_name: str | None = None
+    prerelease: bool | None = None
+    draft: bool | None = None
+
+
+class SolutionGitReferences(BaseModel):
+    latest_release: str | None = None
+    repository: str
+    branches: list[SolutionGitReference]
+    tags: list[SolutionGitReference]
+    releases: list[SolutionGitReference]
 
 
 class AppConnectionDetails(BaseModel):
@@ -343,6 +419,7 @@ WorkerInstanceForm = Literal["external", "job", "static"]
 
 
 class WorkerInstanceListQuery(BaseModel):
+    worker_id: UUID | None = None
     form: WorkerInstanceForm | None = None
     limit: int = Field(default=25, ge=1, le=100)
     before_created_at: AwareDatetime | None = None
@@ -365,6 +442,7 @@ class WorkerInstance(BaseModel):
     capacity_resource_uid: str | None
     version: str | None
     created_at: AwareDatetime
+    drain_acknowledged_at: AwareDatetime | None
     ended_at: AwareDatetime | None
     end_reason: str | None
 
@@ -438,7 +516,6 @@ class MCPPackageBrandingUpdate(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_package_name(cls, value: str) -> str:
-        import re
 
         value = value.strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]*", value):
@@ -619,3 +696,45 @@ class KnowledgeImagePublic(BaseModel):
     filename: str
     description: str
     url: str
+
+
+class MagicLoginSettingsUpdate(BaseModel):
+    enabled: bool
+
+
+class MagicLoginSettings(MagicLoginSettingsUpdate):
+    unavailable_reason: str | None
+
+
+class MagicLoginIssueRequest(BaseModel):
+    redirect_path: str = Field(default="/", max_length=1024)
+    expires_in: int | None = Field(default=None, ge=300, le=86400)
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] | None = None
+    branding_app_slug: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def normalize_display_name(cls, value: str | None) -> str | None:
+        if value and not value.isprintable():
+            raise ValueError("Display name must contain printable characters")
+        return value or None
+
+
+class MagicLoginIssueResponse(BaseModel):
+    link_id: UUID
+    url: str = Field(repr=False)
+    expires_at: datetime
+
+
+class MagicLoginRedeemRequest(BaseModel):
+    token: SecretStr
+
+
+class MagicLoginPresentation(BaseModel):
+    display_name: str | None = None
+    app_name: str | None = None
+    app_logo_webp: str | None = None
+
+
+class MagicLoginRedeemResponse(BaseModel):
+    redirect_path: str

@@ -23,6 +23,7 @@ import redis.asyncio as redis
 from src.config import get_settings
 from src.core.cache.keys import active_execution_key
 from src.core.log_safety import log_safe
+from src.core.workflow_result import EncodedWorkflowResult, encode_workflow_result
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,8 @@ class PendingExecution(TypedDict):
     is_agent: bool
     execution_origin: str | None
     agent_id: str | None
+    # Trusted agent-tool provenance, separate from user-supplied parameters.
+    thread_trigger: NotRequired[dict[str, Any]]
     event: dict[str, Any] | None  # EventContext fields if event-triggered; None otherwise
     artifact_workspace_id: str | None
     # Run lineage bound to this execution (shared.run_lineage). Absent on
@@ -93,13 +96,14 @@ def pending_execution_record(
     is_agent: bool = False,
     execution_origin: str | None = None,
     agent_id: str | None = None,
+    thread_trigger: dict[str, Any] | None = None,
     event: dict[str, Any] | None = None,
     artifact_workspace_id: str | None = None,
     lineage: dict[str, str] | None,
     impersonation_provenance: dict[str, str] | None = None,
 ) -> PendingExecution:
     """The execution context an executor needs to run the workflow."""
-    return {
+    record: PendingExecution = {
         "execution_id": execution_id,
         "workflow_id": workflow_id,
         "script_name": script_name,
@@ -124,6 +128,9 @@ def pending_execution_record(
         "impersonation_provenance": impersonation_provenance,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    if thread_trigger is not None:
+        record["thread_trigger"] = thread_trigger
+    return record
 
 
 class ActiveExecution(TypedDict):
@@ -185,6 +192,8 @@ class RedisClient:
         error: str | None = None,
         error_type: str | None = None,
         duration_ms: int | None = None,
+        *,
+        details: dict[str, Any] | None = None,
     ) -> None:
         """
         Push execution result to Redis for sync callers.
@@ -199,22 +208,30 @@ class RedisClient:
             error_type: Error type if failed
             duration_ms: Execution duration in milliseconds
         """
-        redis_client = await self._get_redis()
-        key = f"{RESULT_KEY_PREFIX}{execution_id}"
-
+        if result is not None and not isinstance(result, EncodedWorkflowResult):
+            result = encode_workflow_result(result)
         payload = {
             "status": status,
-            "result": result,
+            "result": None,
             "error": error,
             "error_type": error_type,
             "duration_ms": duration_ms,
         }
+        if details is not None:
+            payload["details"] = details
+        encoded = json.dumps(payload, default=str, allow_nan=False)
+        if result is not None:
+            # Preserve the original Redis bytes, including keys that become
+            # duplicates in JSON. The result has already been encoded.
+            before, _, after = encoded.partition('"result": null')
+            encoded = f'{before}"result": {result.json_text}{after}'
 
+        redis_client = await self._get_redis()
+        key = f"{RESULT_KEY_PREFIX}{execution_id}"
         try:
             # Push result to list
             # Cast needed: redis-py returns Union[Awaitable[int], int] but we're async
-            # Use default=str to handle datetime, UUID, Decimal, etc.
-            await cast(Awaitable[int], redis_client.rpush(key, json.dumps(payload, default=str)))
+            await cast(Awaitable[int], redis_client.rpush(key, encoded))
             # Set TTL for auto-cleanup
             await cast(Awaitable[bool], redis_client.expire(key, RESULT_TTL_SECONDS))
             logger.debug(f"Pushed result to Redis: {key}")

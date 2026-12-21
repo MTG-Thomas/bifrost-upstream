@@ -6,9 +6,10 @@
  */
 
 import { useEffect, useRef, useMemo, useState, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Bot, MessageSquare } from "lucide-react";
 import { MessageHistoryError } from "./MessageHistoryError";
+import { RoutineConfirmation } from "./RoutineConfirmation";
 import { ChatMessage } from "./ChatMessage";
 import { ChatAttachmentList } from "./ChatAttachmentList";
 import { ChatInput } from "./ChatInput";
@@ -16,16 +17,19 @@ import { ToolExecutionCard } from "./ToolExecutionCard";
 import { ToolExecutionBadge } from "./ToolExecutionBadge";
 import { ToolExecutionGroup } from "./ToolExecutionGroup";
 import { ChatSystemEvent, type SystemEvent } from "./ChatSystemEvent";
+import { ChatSpecialistActivity } from "./ChatSpecialistActivity";
 import { ChatRunActivity, getActiveRunLabel } from "./ChatRunActivity";
-import { NeedsReauthCard, extractNeedsReauth } from "./NeedsReauthCard";
+import { NeedsReauthCard, extractNeedsReauth, type NeedsReauthMetadata } from "./NeedsReauthCard";
 import { TodoList } from "./TodoList";
 import { useChatStore, useTodos } from "@/stores/chatStore";
 import {
 	useChatModelProfiles,
 	useCreateConversation,
+	getMessages,
 	useMessages,
 } from "@/hooks/useChat";
 import { useChatStream } from "@/hooks/useChatStream";
+import { useAuthorization } from "@/services/authorization";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { components } from "@/lib/v1";
 import { generateMessageId } from "@/lib/chat-utils";
@@ -39,6 +43,14 @@ import type { ChatModelProfileId } from "@/services/chatModels";
 
 type MessagePublic = components["schemas"]["MessagePublic"];
 
+const MESSAGE_ANCHOR_PREFIX = "#chat-message-";
+
+function messageIdFromHash(hash: string): string | null {
+	if (!hash.startsWith(MESSAGE_ANCHOR_PREFIX)) return null;
+	const messageId = hash.slice(MESSAGE_ANCHOR_PREFIX.length);
+	return messageId || null;
+}
+
 // Stable empty array to prevent re-render loops in Zustand selectors
 const EMPTY_MESSAGES: MessagePublic[] = [];
 const EMPTY_EVENTS: SystemEvent[] = [];
@@ -46,7 +58,8 @@ const EMPTY_EVENTS: SystemEvent[] = [];
 type TimelineItem =
 	| { type: "message"; data: MessagePublic; timestamp: string }
 	| { type: "tool_group"; data: MessagePublic[]; timestamp: string }
-	| { type: "event"; data: SystemEvent; timestamp: string };
+	| { type: "event"; data: SystemEvent; timestamp: string }
+	| { type: "subagent"; data: NonNullable<MessagePublic["subagent"]>; message: MessagePublic; timestamp: string };
 
 interface ConversationTurn {
 	user: TimelineItem;
@@ -104,47 +117,22 @@ function MessageWithToolCards({
 		<div className="space-y-1">
 			{/* SDK Tools - compact badges with vertical connecting line */}
 			{allSDKTools ? (
-				<>
-					<ToolExecutionGroup>
-						{toolsInfo.map(({ tc, savedExecution, resultMsg }) => (
-							<ToolExecutionBadge
-								key={tc.id}
-								toolCall={tc}
-								status={
-									savedExecution?.status ??
-									(resultMsg ? "success" : "pending")
-								}
-								result={savedExecution?.result}
-								error={savedExecution?.error}
-								durationMs={savedExecution?.durationMs}
-								logs={savedExecution?.logs}
-							/>
-						))}
-					</ToolExecutionGroup>
-					{/*
-					 * needs_reauth (mockup §9). Tool dispatcher returns a
-					 * ``ToolResult`` envelope with ``error_type=needs_reauth``
-					 * and ``metadata.connection_id`` when the caller has no
-					 * personal credential and there is no service fallback.
-					 * Render an inline reconnect prompt for each affected tool
-					 * — the message-level retry is the user's existing chat
-					 * input.
-					 */}
-					{toolsInfo.map(({ tc, savedExecution, resultMsg }) => {
-						const sourceResult =
-							savedExecution?.result ??
-							(resultMsg as { tool_result?: unknown } | undefined)
-								?.tool_result;
-						const reauth = extractNeedsReauth(sourceResult);
-						if (!reauth) return null;
-						return (
-							<NeedsReauthCard
-								key={`reauth-${tc.id}`}
-								metadata={reauth}
-							/>
-						);
-					})}
-				</>
+				<ToolExecutionGroup>
+					{toolsInfo.map(({ tc, savedExecution, resultMsg }) => (
+						<ToolExecutionBadge
+							key={tc.id}
+							toolCall={tc}
+							status={
+								savedExecution?.status ??
+								(resultMsg ? "success" : "pending")
+							}
+							result={savedExecution?.result}
+							error={savedExecution?.error}
+							durationMs={savedExecution?.durationMs}
+							logs={savedExecution?.logs}
+						/>
+					))}
+				</ToolExecutionGroup>
 			) : (
 				/* Workflow Tools - full cards with vertical connecting line */
 				<ToolExecutionGroup>
@@ -184,15 +172,33 @@ function MessageWithToolCards({
 }
 
 interface ChatWindowProps {
+	startContent?: React.ReactNode;
+	newConversationSpaceId?: string | null;
+	newConversationSpaceName?: string | null;
 	conversationId: string | undefined;
 	agentName?: string | null;
+	textOnly?: boolean;
+	readOnly?: boolean;
 }
 
 // Threshold in pixels - if within this distance from bottom, consider "at bottom"
 const SCROLL_THRESHOLD = 100;
 
-export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
+export function ChatWindow({
+	startContent,
+	newConversationSpaceId,
+	newConversationSpaceName,
+	conversationId,
+	agentName,
+	textOnly = false,
+	readOnly = false,
+}: ChatWindowProps) {
 	const navigate = useNavigate();
+	const { canAnywhere } = useAuthorization();
+	const canOpenAgentRuns = canAnywhere("agents.readbasic");
+	const { hash } = useLocation();
+	// Restoring a turn can remount the linked message under the same hash.
+	const focusedAnchor = useRef<HTMLElement | null>(null);
 	const messagesEndRef = useRef<HTMLDivElement>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 
@@ -235,7 +241,8 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 	);
 	const contextUsage = useChatStore((state) =>
 		conversationId
-			? (state.projectionsByConversation[conversationId]?.context_usage ?? null)
+			? (state.projectionsByConversation[conversationId]?.context_usage ??
+				null)
 			: null,
 	);
 	const todos = useTodos();
@@ -243,6 +250,8 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 		(state) => state.setActiveConversation,
 	);
 	const setActiveAgent = useChatStore((state) => state.setActiveAgent);
+	const setMessages = useChatStore((state) => state.setMessages);
+	const getToolExecution = useChatStore((state) => state.getToolExecution);
 	const createConversation = useCreateConversation();
 	const { data: modelProfileData } = useChatModelProfiles();
 	const [selectedModelProfileId, setSelectedModelProfileId] =
@@ -292,6 +301,58 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 	// The normalized projection is the only render source. Server snapshots and
 	// realtime events are reconciled into it before reaching this component.
 	const messages = localMessages;
+	const anchorMessageId = messageIdFromHash(hash);
+	const exhaustedAnchorWindows = useRef(new Set<string>());
+
+	useEffect(() => {
+		if (
+			!conversationId ||
+			!anchorMessageId ||
+			messages.some((message) => message.id === anchorMessageId)
+		) {
+			return;
+		}
+		const oldestMessage = messages[0];
+		if (!oldestMessage) return;
+
+		const windowKey = `${conversationId}:${anchorMessageId}:${oldestMessage.sequence}`;
+		if (exhaustedAnchorWindows.current.has(windowKey)) return;
+		let cancelled = false;
+
+		const loadOlderWindow = async () => {
+			try {
+				const olderMessages = await getMessages(conversationId, {
+					beforeSequence: oldestMessage.sequence,
+					limit: 200,
+				});
+				if (cancelled) return;
+				exhaustedAnchorWindows.current.add(windowKey);
+				if (olderMessages.length === 0) return;
+
+				const byId = new Map(
+					[...olderMessages, ...messages].map((message) => [
+						message.id,
+						message,
+					]),
+				);
+				setMessages(
+					conversationId,
+					[...byId.values()].sort(
+						(left, right) => left.sequence - right.sequence,
+					),
+				);
+			} catch {
+				// The normal history error surface is already responsible for retrying
+				// failed Chat fetches. Keep a broken historical link from looping.
+				exhaustedAnchorWindows.current.add(windowKey);
+			}
+		};
+
+		void loadOlderWindow();
+		return () => {
+			cancelled = true;
+		};
+	}, [anchorMessageId, conversationId, messages, setMessages]);
 
 	// Build a map of tool_call_id -> tool result message for reconstructing state
 	const toolResultMessages = useMemo(() => {
@@ -347,7 +408,10 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 				continue;
 			}
 
-			if (msg.role === "tool_call") {
+			if (msg.subagent) {
+				flushToolGroup();
+				items.push({ type: "subagent", data: msg.subagent, message: msg, timestamp: msg.created_at });
+			} else if (msg.role === "tool_call") {
 				currentToolGroup.push(msg);
 			} else {
 				flushToolGroup();
@@ -405,6 +469,17 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 		const groupedTurns: ConversationTurn[] = [];
 		let currentTurn: ConversationTurn | null = null;
 
+		// Reader grants expose individual messages, never the intermediate
+		// steps of a run. Keep adjacent replies in the ordinary message list.
+		if (readOnly) {
+			const correspondence = timeline.filter((item) =>
+				item.type === "message" &&
+				(item.data.role === "user" || item.data.role === "assistant") &&
+				!item.data.tool_calls?.length,
+			);
+			return { preludeItems: correspondence, turns: [] };
+		}
+
 		for (const item of timeline) {
 			if (item.type === "message" && item.data.role === "user") {
 				currentTurn = { user: item, activity: [] };
@@ -417,10 +492,21 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 		}
 
 		return { preludeItems: prelude, turns: groupedTurns };
-	}, [timeline]);
+	}, [timeline, readOnly]);
 
 	// Auto-scroll to bottom on new messages or events (only if user is at bottom)
 	useEffect(() => {
+		if (hash.startsWith("#chat-message-")) {
+			const anchor = document.getElementById(hash.slice(1));
+			if (anchor && focusedAnchor.current !== anchor) {
+				anchor.focus({ preventScroll: true });
+				anchor.scrollIntoView({ block: "center" });
+				focusedAnchor.current = anchor;
+				return;
+			}
+		} else {
+			focusedAnchor.current = null;
+		}
 		if (isAtBottom) {
 			messagesEndRef.current?.scrollIntoView({
 				// Repeated smooth-scroll animations fight the activity collapse and
@@ -429,7 +515,7 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 				behavior: isStreaming ? "auto" : "smooth",
 			});
 		}
-	}, [messages, systemEvents, isAtBottom, isStreaming]);
+	}, [hash, messages, systemEvents, readOnly, isAtBottom, isStreaming]);
 
 	// Handle send message
 	const handleSendMessage = async (
@@ -444,7 +530,7 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 			agent_id?: string | null;
 		} | null = null;
 		try {
-			if (!targetConversationId && files.length === 0) {
+			if (!targetConversationId && files.length === 0 && !newConversationSpaceId) {
 				targetConversationId = generateMessageId();
 				// Stage the optimistic turn before activating the route. Activating an
 				// empty conversation first gives React one render in which the message
@@ -464,7 +550,10 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 				return;
 			} else if (!targetConversationId) {
 				createdConversation = await createConversation.mutateAsync({
-					body: { channel: "chat" },
+					body: {
+						channel: "chat",
+						...(newConversationSpaceId && { space_id: newConversationSpaceId }),
+					},
 				});
 				targetConversationId = createdConversation.id;
 			}
@@ -505,31 +594,42 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 		}
 	};
 
+	const historyUnavailable = Boolean(
+		(messagesError || restoreError) && !messages.length && !isStreaming && !systemEvents.length,
+	);
+	const loadingHistory = (isLoadingMessages || isRestoring) && !messages.length && !isStreaming;
+	const composer = !readOnly && (
+		<ChatInput
+			key="composer"
+			onSend={handleSendMessage}
+			disabled={conversationId ? historyUnavailable || loadingHistory : createConversation.isPending}
+			isLoading={isStreaming}
+			onStop={stopStreaming}
+			placeholder={agentName ? `Message ${agentName}...` : "Send a message..."}
+			modelProfiles={modelProfiles}
+			modelProfileId={effectiveModelProfileId}
+			onModelProfileChange={setSelectedModelProfileId}
+			contextUsage={contextUsage}
+			textOnly={textOnly}
+		/>
+	);
+
 	// Empty state
 	if (!conversationId) {
 		return (
-			<div className="flex-1 min-h-0 flex flex-col">
-				<div className="flex-1 min-h-0 flex flex-col items-center justify-center text-muted-foreground p-8">
-					<MessageSquare className="h-12 w-12 mb-4 opacity-20" />
-					<h3 className="text-lg font-medium mb-2">
-						Start a conversation
-					</h3>
-					<p className="text-sm text-center max-w-sm">
-						Send a message to start a new conversation. If you need
-						specialized capabilities, I'll find the right tools to
-						help.
-					</p>
+			<div className="flex min-h-0 flex-1 flex-col items-center justify-center">
+				<div className="flex min-h-0 w-full max-w-3xl flex-1 flex-col justify-center sm:flex-none">
+					<div className="flex flex-1 items-center justify-center gap-2 px-4 sm:mb-3 sm:flex-none">
+						<MessageSquare aria-hidden="true" className="size-5 text-primary" />
+						<h2 className="text-lg font-semibold tracking-tight">
+							{newConversationSpaceName ? `New Chat in ${newConversationSpaceName}` : "Start a conversation"}
+						</h2>
+					</div>
+					<div className="order-3 sm:order-2 [&>[data-thread-composer]]:max-h-none">
+						{composer}
+					</div>
+					{startContent && <div className="order-2 sm:order-3">{startContent}</div>}
 				</div>
-				<ChatInput
-					key="composer"
-					onSend={handleSendMessage}
-					disabled={createConversation.isPending}
-					placeholder="Send a message..."
-					modelProfiles={modelProfiles}
-					modelProfileId={effectiveModelProfileId}
-					onModelProfileChange={setSelectedModelProfileId}
-					contextUsage={contextUsage}
-				/>
 			</div>
 		);
 	}
@@ -545,35 +645,19 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 				}}
 			/>
 		) : null;
-	if (
-		(messagesError || restoreError) &&
-		localMessages.length === 0 &&
-		!isStreaming &&
-		systemEvents.length === 0
-	) {
+
+	if (historyUnavailable) {
 		return (
 			<div className="flex min-h-0 flex-1 flex-col">
 				<div className="flex-1 overflow-y-auto">{historyError}</div>
-				<ChatInput
-					key="composer"
-					onSend={handleSendMessage}
-					disabled
-					modelProfiles={modelProfiles}
-					modelProfileId={effectiveModelProfileId}
-					onModelProfileChange={setSelectedModelProfileId}
-					contextUsage={contextUsage}
-				/>
+				{composer}
 			</div>
 		);
 	}
 
 	// Loading state. If the durable runtime already has optimistic or streamed
 	// state, render it immediately instead of flashing skeletons over the turn.
-	if (
-		(isLoadingMessages || isRestoring) &&
-		localMessages.length === 0 &&
-		!isStreaming
-	) {
+	if (loadingHistory) {
 		return (
 			<div className="flex-1 min-h-0 flex flex-col">
 				<div
@@ -591,15 +675,7 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 						</div>
 					))}
 				</div>
-				<ChatInput
-					key="composer"
-					onSend={handleSendMessage}
-					disabled
-					modelProfiles={modelProfiles}
-					modelProfileId={effectiveModelProfileId}
-					onModelProfileChange={setSelectedModelProfileId}
-					contextUsage={contextUsage}
-				/>
+				{composer}
 			</div>
 		);
 	}
@@ -612,28 +688,60 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 				<div className="flex-1 min-h-0 flex flex-col items-center justify-center text-muted-foreground p-8">
 					<Bot className="h-12 w-12 mb-4 opacity-20" />
 					<h3 className="text-lg font-medium mb-2">
-						{agentName
-							? `Chat with ${agentName}`
-							: "Start a conversation"}
+						{readOnly ? "No Messages Yet" : agentName ? `Chat with ${agentName}` : "Start a conversation"}
 					</h3>
-					<p className="text-sm text-center max-w-sm mb-6">
-						Send a message to start the conversation. The AI
-						assistant will respond to your questions and help with
-						tasks.
-					</p>
+					{!readOnly && (
+						<p className="text-sm text-center max-w-sm mb-6">
+							Send a message to start the conversation. The AI
+							assistant will respond to your questions and help with
+							tasks.
+						</p>
+					)}
 				</div>
-				<ChatInput
-					key="composer"
-					onSend={handleSendMessage}
-					placeholder="Send a message..."
-					modelProfiles={modelProfiles}
-					modelProfileId={effectiveModelProfileId}
-					onModelProfileChange={setSelectedModelProfileId}
-					contextUsage={contextUsage}
-				/>
+				{composer}
 			</div>
 		);
 	}
+
+	// A sign-in is an action for the user, even when tool activity is collapsed.
+	// Streaming and persisted messages can refer to the same failed call.
+	const turnCards = (items: TimelineItem[]) => {
+		const requests = new Map<string, NeedsReauthMetadata>();
+		const routines = new Set<string>();
+		function collect(name: string | null | undefined, result: unknown) {
+			if (name === "schedule_routine" && result && typeof result === "object"
+				&& "routine_id" in result && typeof result.routine_id === "string") {
+				routines.add(result.routine_id);
+				return;
+			}
+			const metadata = extractNeedsReauth(result);
+			if (metadata?.connection_id) {
+				requests.set(`${metadata.kind ?? "mcp_server"}:${metadata.connection_id}`, metadata);
+			}
+		}
+		for (const item of items) {
+			if (item.type === "tool_group") {
+				for (const tool of item.data) collect(tool.tool_name, tool.tool_result);
+			} else if (item.type === "message") {
+				for (const tool of item.data.tool_calls ?? []) {
+					collect(
+						tool.name,
+						getToolExecution(conversationId, tool.id)?.result ??
+						toolCallMessages.get(tool.id)?.tool_result ??
+						toolResultMessages.get(tool.id)?.tool_result,
+					);
+				}
+			}
+		}
+		return (
+			<>
+				{Array.from(routines, (id) => <RoutineConfirmation key={id} routineId={id} />)}
+				{Array.from(requests, ([key, metadata]) => (
+					<NeedsReauthCard key={key} metadata={metadata} />
+				))}
+			</>
+		);
+	};
 
 	const renderTimelineItem = (
 		item: TimelineItem,
@@ -642,6 +750,18 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 		const includeArtifacts = options.includeArtifacts ?? true;
 		if (item.type === "event") {
 			return <ChatSystemEvent key={item.data.id} event={item.data} />;
+		}
+
+		if (item.type === "subagent") {
+			return (
+				<ChatSpecialistActivity
+					key={item.data.run_id}
+					activity={item.data}
+					task={item.message.tool_input?.task}
+					result={item.message.tool_result}
+					canOpenRun={canOpenAgentRuns}
+				/>
+			);
 		}
 
 		if (item.type === "tool_group") {
@@ -688,16 +808,6 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 								/>
 							) : null,
 						)}
-					{item.data.map((tc) => {
-						const reauth = extractNeedsReauth(tc.tool_result);
-						if (!reauth) return null;
-						return (
-							<NeedsReauthCard
-								key={`reauth-${tc.id}`}
-								metadata={reauth}
-							/>
-						);
-					})}
 				</div>
 			);
 		}
@@ -727,9 +837,10 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 				onScroll={handleScroll}
 				className="flex-1 overflow-y-auto scrollbar-thin scrollbar-thumb-muted scrollbar-track-transparent"
 			>
-				<div className="max-w-4xl mx-auto pt-8">
+				<div className="max-w-4xl mx-auto pt-2 sm:pt-4">
 					{/* Unified user turns and their progressive activity */}
 					{preludeItems.map((item) => renderTimelineItem(item))}
+					{!readOnly && turnCards(preludeItems)}
 					{turns.map((turn, turnIndex) => {
 						const assistantIndexes = turn.activity
 							.map((item, index) =>
@@ -776,30 +887,15 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 									(finalAssistant.data as ChatRuntimeMessage)
 										.is_final,
 								));
-						const durationMs =
-							runSummaryAssistant?.type === "message"
-								? runSummaryAssistant.data.duration_ms
-								: turn.activity
-										.flatMap((item) =>
-											item.type === "tool_group"
-												? item.data
-												: [],
-										)
-										.reduce(
-											(total, tool) =>
-												total + (tool.duration_ms ?? 0),
-											0,
-										);
-						const runningTool = turn.activity
-							.flatMap((item) =>
-								item.type === "tool_group" ? item.data : [],
-							)
-							.slice()
-							.reverse()
-							.find((tool) => tool.tool_state === "running");
+						const durationMs = runSummaryAssistant?.data.duration_ms;
+						const tools = turn.activity.flatMap((item) =>
+							item.type === "tool_group" ? item.data : [],
+						);
+						const runningTool = tools.reverse().find((tool) => tool.tool_state === "running");
 						const detailItems = turn.activity.filter(
 							(item, index) =>
 								index !== finalAssistantIndex &&
+								item.type !== "subagent" &&
 								!(
 									item.type === "event" &&
 									item.data.type === "error"
@@ -812,6 +908,14 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 									!(item.data.tool_calls ?? []).length
 								),
 						);
+						const specialists = turn.activity.filter((item) => item.type === "subagent");
+						const callIds = new Set(tools.map((tool) => tool.tool_call_id || tool.id));
+						for (const item of detailItems) {
+							if (item.type !== "message") continue;
+							for (const call of item.data.tool_calls ?? []) callIds.add(call.id);
+						}
+						const showRunSummary = hasCompletedRun &&
+							(detailItems.length > 0 || (durationMs != null && specialists.length === 0));
 						const errors = turn.activity.filter(
 							(item) =>
 								item.type === "event" &&
@@ -828,10 +932,11 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 						return (
 							<div key={`turn-${turn.user.timestamp}`}>
 								{renderTimelineItem(turn.user)}
-								{(isActiveTurn || hasCompletedRun) && (
+								{(isActiveTurn || showRunSummary) && (
 									<ChatRunActivity
 										isActive={isActiveTurn}
 										durationMs={durationMs}
+										toolCount={callIds.size}
 										activeLabel={
 											isFinalResponseStreaming
 												? "Responding…"
@@ -857,15 +962,17 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 										variant="artifact"
 									/>
 								)}
+								{specialists.map((item) => renderTimelineItem(item))}
 								{errors.map((item) => renderTimelineItem(item))}
 								{finalAssistant &&
 									renderTimelineItem(finalAssistant)}
+								{turnCards(turn.activity)}
 							</div>
 						);
 					})}
 
 					{/* Todo List - persistent checklist from SDK */}
-					{todos.length > 0 && (
+					{!readOnly && todos.length > 0 && (
 						<TodoList todos={todos} className="my-4" />
 					)}
 
@@ -874,19 +981,7 @@ export function ChatWindow({ conversationId, agentName }: ChatWindowProps) {
 			</div>
 
 			{/* Input Area */}
-			<ChatInput
-				key="composer"
-				onSend={handleSendMessage}
-				isLoading={isStreaming}
-				onStop={stopStreaming}
-				placeholder={
-					agentName ? `Message ${agentName}...` : "Send a message..."
-				}
-				modelProfiles={modelProfiles}
-				modelProfileId={effectiveModelProfileId}
-				onModelProfileChange={setSelectedModelProfileId}
-				contextUsage={contextUsage}
-			/>
+			{composer}
 		</div>
 	);
 }

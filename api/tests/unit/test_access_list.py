@@ -1955,6 +1955,8 @@ _ELEVATED_SITES: dict[str, tuple[int, str | tuple[str, ...]]] = {
     "shared.form_provider.execute_form_field_provider": (2, "internal_authorized_resource"),
     "shared.form_execution.create_form_execution_context": (1, "actor_facts"),
     "shared.form_publication._resolve_form_workflow": (1, "internal_authorized_resource"),
+    # Excludes protected recipients at issuance and redemption.
+    "shared.magic_login._eligible": (1, "current_role_derivation"),
     "shared.sdk_agent_runs.enqueue_sdk_agent_run": (2, "actor_facts"),
     "shared.sdk_config.get_sdk_config_value": (1, "internal_authorized_resource"),
     "shared.sdk_config.list_sdk_config_values": (1, "internal_authorized_resource"),
@@ -1986,6 +1988,7 @@ _ELEVATED_SITES: dict[str, tuple[int, str | tuple[str, ...]]] = {
     "src.routers.agent_runs.execute_agent_run": (2, "actor_facts"),
     "src.routers.agent_runs.rerun_agent_run": (2, "actor_facts"),
     "src.routers.auth.get_frame_signin_settings": (1, "route"),  # Instance-wide framing policy is Platform Admin only.
+    "src.routers.auth.get_magic_login_admin_settings": (1, "route"),  # Instance-wide framing policy is Platform Admin only.
     "src.routers.auth.get_current_user_info": (2, "actor_facts"),
     "src.routers.auth.register_user": (4, "actor_facts"),
     "src.routers.endpoints.execute_endpoint": (1, "internal_authorized_resource"),
@@ -2043,6 +2046,9 @@ _ELEVATED_SITES: dict[str, tuple[int, str | tuple[str, ...]]] = {
     "src.services.execution.worker.run_service": (2, "actor_facts"),
     "src.services.manifest_import.ManifestResolver._resolve_file_policy": (1, "internal_authorized_resource"),
     "src.services.manifest_import.ManifestResolver._resolve_table": (1, "internal_authorized_resource"),
+    # Changing a global role relationship can change resource-policy access even
+    # when both roles grant zero named permissions.
+    "src.services.role_inclusions.change_role_inclusion": (1, "route"),
     "src.services.mcp_server.auth.BifrostAuthProvider.verify_token": (4, "actor_facts"),
     "src.services.mcp_server.gateway.MCPAgentGatewayService._dispatch_delegation": (2, "actor_facts"),
     "src.services.mcp_server.server._get_context_from_token": (3, "actor_facts"),
@@ -2219,6 +2225,14 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
     "src.jobs.consumers.agent_run.AgentRunConsumer._cancel_watcher": (1, "Cancel flag; only stops a run."),
     "src.jobs.schedulers.worker_metrics_sampling.sample_worker_metrics": (1, "Worker metrics."),
     "src.jobs.schedulers.workflow_operation_usage_flush._drain_day_key": (1, "Operation usage counters."),
+    "src.jobs.schedulers.usage_metering_flush._stage_day_key": (
+        5,
+        "Stages and recovers Reporting activity counter batches.",
+    ),
+    "src.services.usage_metering.record_resource_activity": (
+        1,
+        "Atomically preserves one reporting activity high-water mark.",
+    ),
     "src.repositories.config.ConfigRepository.get_for_sdk": (
         1, "Point read of database-backed config after caller authorization; external callers bypass this cache.",
     ),
@@ -2228,7 +2242,6 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
         "The scanner also counts two completion-marker dict.get calls on the hgetall result.",
     ),
     "src.routers.events._get_rate_limited_count": (1, "Rate-limit counter."),
-    "src.routers.files.list_active_watchers": (1, "Active file watchers (diagnostics)."),
     "src.routers.health.check_redis": (1, "Health probe."),
     "src.routers.jobs.get_job_status": (2, "Status of a job the caller started."),
     "src.routers.packages.get_packages_from_workers": (1, "Installed packages reported by workers."),
@@ -2237,8 +2250,11 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
     "src.routers.platform.workers.list_pools": (2, "Worker pool diagnostics."),
     "src.routers.platform.workers.recycle_all_processes": (2, "Checks a pool exists before asking it to recycle."),
     "src.routers.platform.workers.recycle_process": (1, "Checks a pool exists before asking it to recycle."),
+    "src.services.access_check_writer._Writer._claim": (
+        1, "Atomic marker claim: whether a decision is held, complete, or available for this report-only write.",
+    ),
     "src.services.access_check_writer._Writer.settle": (
-        2, "Checks audit-write claim ownership before retaining or releasing a diagnostic deduplication marker.",
+        1, "Checks marker ownership before retaining or releasing a diagnostic deduplication marker.",
     ),
     "src.services.access_check_writer._Writer._write_once": (
         1,
@@ -2260,6 +2276,11 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
         "Cancel flag; only stops a run.",
     ),
     "src.services.execution.install_progress.report_phase": (1, "Package install progress."),
+    "src.services.file_backend._cached_digest": (
+        1,
+        "Content digest of one stored object version for file stat and the expected_version conflict check; "
+        "never selects a principal, grants access or loads code.",
+    ),
     "src.services.notification_service.NotificationService.find_admin_notification_by_title": (
         2,
         "De-duplicates an admin notification before creating one.",
@@ -2277,6 +2298,7 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
     "src.services.service_claim.ServiceClaimLoop._report_memory": (1, "Service memory report."),
     "src.services.service_log_flush.flush_attempt_logs": (2, "Moves a service attempt's log lines into the database."),
     "src.services.service_memory.read_service_memory": (1, "Service memory report."),
+    "src.services.watch_sessions.active_watch_sessions": (2, "Active CLI watch sessions (diagnostics)."),
     "src.services.work_dispatch.largest_budget": (1, "Largest executor budget the worker controller can launch."),
     "src.services.worker_pool.controller._publish_live": (
         1, "Which worker controllers are live and the builds they run (replacing outdated Jobs).",
@@ -3130,8 +3152,15 @@ _REVIEWED_WRITE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("DELETE", "/api/agent-runs/{run_id}/verdict"): "Own private agent's run (tuning).",
     ("POST", "/api/agent-runs/{run_id}/flag-conversation/message"): "Own private agent's run (tuning).",
     ("POST", "/api/agent-runs/{run_id}/cancel"): "Own agent run (or any, for a scope-bypass caller).",
+    ("POST", "/api/integrations/{integration_id}/personal/oauth/authorize"): "Start only the caller's flow on an approved template.",
+    ("POST", "/api/integrations/{integration_id}/personal/oauth/callback"): "Exchange state bound to this user, destination and callback.",
+    ("DELETE", "/api/integrations/{integration_id}/personal/oauth"): "Remove only the caller's exact personal grant.",
+    ("POST", "/api/me/mcp-connections/{connection_id}/connect"): "Start OAuth for the caller using allowed personal fields only.",
     ("DELETE", "/api/me/mcp-connections/{connection_id}"): "Own MCP tool connection.",
     ("POST", "/api/platform-jobs/{job_id}/cancel"): "Own platform job (or any, for a platform admin).",
+    ("PATCH", "/api/threads/{thread_id}"): "Original thread owner updates operational state.",
+    ("POST", "/api/threads/{thread_id}/share"): "Original thread owner grants persistent access.",
+    ("DELETE", "/api/threads/{thread_id}/share/{grant_id}"): "Original thread owner revokes persistent access.",
 }
 
 

@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
+from shared.models import UtcQueryDatetime
 from src.core.auth import Context, CurrentActiveUser
 from src.core.db_deps import DbSession
 from src.models.contracts.events import (
@@ -140,8 +141,6 @@ async def _build_event_source_response(
 ) -> EventSourceResponse:
     """Build EventSourceResponse from ORM model with computed fields."""
     from src.repositories.events import EventRepository, EventSubscriptionRepository
-    from src.services.webhooks.registry import get_adapter_registry
-    from src.services.webhooks.signing_secret import signing_secret_set
 
     # Get subscription count
     sub_repo = EventSubscriptionRepository(db)
@@ -153,6 +152,17 @@ async def _build_event_source_response(
         source.id,
         since=datetime.now(timezone.utc) - timedelta(hours=24),
     )
+
+    return await _format_event_source_response(
+        source, subscription_count=subscription_count, event_count_24h=event_count_24h
+    )
+
+
+async def _format_event_source_response(
+    source: EventSource, *, subscription_count: int, event_count_24h: int
+) -> EventSourceResponse:
+    from src.services.webhooks.registry import get_adapter_registry
+    from src.services.webhooks.signing_secret import signing_secret_set
 
     # Build webhook response if applicable
     webhook_response = None
@@ -663,6 +673,7 @@ async def list_sources(
     - scope=global: show only global (no org) sources
     - organization_id=<uuid>: show that org's sources + global
     """
+    from src.repositories.events import EventRepository, EventSubscriptionRepository
     from src.services.authorization.enforce import (
         load_caller,
         permitted_organizations,
@@ -704,7 +715,23 @@ async def list_sources(
     ).unique().scalars().all()
     total = await db.scalar(select(func.count(EventSource.id)).where(*conditions)) or 0
 
-    items = [await _build_event_source_response(s, db) for s in sources]
+    # A single source needs the same two counts as a detail read, without grouping.
+    if len(sources) < 2:
+        items = [await _build_event_source_response(source, db) for source in sources]
+        return EventSourceListResponse(items=items, total=total)
+
+    source_ids = [source.id for source in sources]
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    subscriptions = await EventSubscriptionRepository(db).count_active_by_sources(source_ids)
+    recent_events = await EventRepository(db).count_recent_by_sources(source_ids, since=since)
+    items = [
+        await _format_event_source_response(
+            source,
+            subscription_count=subscriptions.get(source.id, 0),
+            event_count_24h=recent_events.get(source.id, 0),
+        )
+        for source in sources
+    ]
 
     return EventSourceListResponse(items=items, total=total)
 
@@ -1732,11 +1759,11 @@ async def list_events(
         description="Filter by status (received, processing, completed, failed)",
     ),
     event_type: str | None = Query(None, description="Filter by event type"),
-    since: datetime | None = Query(
-        None, description="Filter events received after this time"
+    since: UtcQueryDatetime | None = Query(
+        None, description="Earliest event time (inclusive, UTC if no offset is supplied)"
     ),
-    until: datetime | None = Query(
-        None, description="Filter events received before this time"
+    until: UtcQueryDatetime | None = Query(
+        None, description="Latest event time (inclusive, UTC if no offset is supplied)"
     ),
     limit: int = Query(100, ge=1, le=1000, description="Max results"),
     offset: int = Query(0, ge=0, description="Skip results"),
@@ -1771,18 +1798,14 @@ async def list_events(
                 detail=f"Invalid status: {event_status}. Valid values: received, processing, completed, failed",
             )
 
-    # Strip timezone info from since/until - DB column is TIMESTAMP WITHOUT TIME ZONE
-    since_naive = since.replace(tzinfo=None) if since and since.tzinfo else since
-    until_naive = until.replace(tzinfo=None) if until and until.tzinfo else until
-
     # Get events with filters
     event_repo = EventRepository(db)
     events = await event_repo.get_by_source(
         source_id,
         status=status_enum,
         event_type=event_type,
-        since=since_naive,
-        until=until_naive,
+        since=since,
+        until=until,
         limit=limit,
         offset=offset,
     )
@@ -1790,8 +1813,8 @@ async def list_events(
         source_id,
         status=status_enum,
         event_type=event_type,
-        since=since_naive,
-        until=until_naive,
+        since=since,
+        until=until,
     )
 
     items = []
@@ -2216,6 +2239,9 @@ async def retry_delivery(
             joinedload(EventDelivery.workflow),
         )
         .where(EventDelivery.id == delivery_id)
+        # Claim before checking eligibility so two retries cannot both stage
+        # independent runs for the same failed delivery.
+        .with_for_update(of=EventDelivery)
     )
     delivery = result.unique().scalar_one_or_none()
 

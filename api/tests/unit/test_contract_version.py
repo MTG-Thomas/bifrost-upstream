@@ -102,6 +102,11 @@ import inspect  # noqa: E402
 
 from pydantic import BaseModel  # noqa: E402
 
+from src.models.contracts.agents import ThreadShareRequest, ThreadUpdateRequest, ThreadPublic
+from bifrost.models import (  # noqa: E402
+    AgentAddressedResult, ThreadAppendRequest, ThreadAppendResponse,
+)
+
 from src.models.contracts import cli as _cli_contracts  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -126,6 +131,10 @@ _COMMAND_DTOS: list[type] = [
     AgentRunCreateRequest,
     AgentRunEnqueueRequest,
     AgentRunEnqueueResponse,
+    ThreadAppendRequest,
+    ThreadAppendResponse,
+    ThreadShareRequest, ThreadUpdateRequest, ThreadPublic,
+    AgentAddressedResult,
     ApplicationCreate,
     ApplicationUpdate,
     PlatformJobAccepted,
@@ -441,7 +450,18 @@ EXPECTED_CONTRACT_FINGERPRINT = (
     # CLI shapes and MIN_CLI_VERSION remain unchanged.
     # Browser frame sign-in adds shared DTOs without changing a CLI/SDK wire shape.
     # #1339 adds read-only worker inventory DTOs; existing CLI contracts are unchanged.
-    "9cd344447828136a9a9712d89495664da75081dffb0cbc2e986054f547186c02"
+    # Addressed agent intake and the optional worker drain acknowledgement are additive.
+    # Magic login and its optional presentation branding are additive.
+    # Browser-only magic login settings models are also additive.
+    # Thread append replaces receive/record_sent. The 2.1.1 development floor
+    # already requires the matching build for this breaking SDK change.
+    # Optional archival settings preserve the days-only legacy update.
+    # Additive named GitHub connections and Solution reference discovery.
+    # Optional Solution release tracking and automatic deployment settings.
+    # Personal connections add optional fields and new commands.
+    # Organization control for personal routines is optional.
+    # Worker inventory adds an optional exact-instance filter. Existing CLI calls are unchanged.
+    "964d98dd5d25754614d6b5217dcb74d8588a873cea603342f7423b15d40a0443"
 )
 
 

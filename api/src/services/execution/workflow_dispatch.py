@@ -16,6 +16,7 @@ from uuid import UUID
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.jsonb_text import validate_jsonb_text
 from shared.run_cancellation import claim_pending_run_for_dispatch
 from shared.run_lineage import lineage_columns
 from src.core.database import get_db_context
@@ -23,6 +24,7 @@ from src.core.redis_client import PendingExecution, get_redis_client
 from src.models.enums import ExecutionStatus
 from src.models.orm.execution_workers import ExecutionWorkerClaim
 from src.models.orm.executions import Execution
+from src.models.orm.file_index import FileIndex, SolutionFileIndex
 from src.models.orm.workflows import Workflow
 from src.repositories.executions import owned_workflow_run_predicates
 from src.services.durable_impersonation import pending_durable_impersonation
@@ -51,6 +53,56 @@ def _organization_id(org_id: str | None) -> UUID | None:
     return UUID(org_id[4:] if org_id.startswith("ORG:") else org_id)
 
 
+async def _entry_digest(
+    db: AsyncSession, solution_id: UUID | None, path: str | None
+) -> str | None:
+    """The digest of the currently published entry source, when indexed."""
+    if not path:
+        return None
+    if solution_id is not None:
+        return await db.scalar(
+            select(SolutionFileIndex.content_hash).where(
+                SolutionFileIndex.solution_id == solution_id,
+                SolutionFileIndex.path == path,
+            )
+        )
+    return await db.scalar(select(FileIndex.content_hash).where(FileIndex.path == path))
+
+
+async def _workflow_request(
+    db: AsyncSession,
+    workflow_id: UUID,
+    *,
+    learned_memory_bytes: int | None,
+    memory_request_mib: int | None,
+    learned_memory_code_hash: str | None,
+    solution_id: UUID | None,
+    path: str | None,
+) -> int:
+    """The request, forgetting a peak learned from an older entry source.
+
+    Admission must not inherit a measurement from a revision that can no
+    longer run: the first submission of changed code starts from the default.
+    The reset and digest stamp join the caller's acceptance transaction, so a
+    claimed run either has both or neither.
+    """
+    if memory_request_mib is not None:
+        return workflow_request_bytes(learned_memory_bytes, memory_request_mib)
+    digest = await _entry_digest(db, solution_id, path)
+    if (
+        digest is not None
+        and learned_memory_code_hash is not None
+        and digest != learned_memory_code_hash
+    ):
+        await db.execute(
+            update(Workflow)
+            .where(Workflow.id == workflow_id)
+            .values(learned_memory_bytes=None, learned_memory_code_hash=digest)
+        )
+        return workflow_request_bytes(None)
+    return workflow_request_bytes(learned_memory_bytes, memory_request_mib)
+
+
 async def _row_identity(
     db: AsyncSession, pending: PendingExecution
 ) -> tuple[str, UUID | None, int, str]:
@@ -72,6 +124,9 @@ async def _row_identity(
                 Workflow.organization_id,
                 Workflow.learned_memory_bytes,
                 Workflow.memory_request_mib,
+                Workflow.learned_memory_code_hash,
+                Workflow.solution_id,
+                Workflow.path,
                 Workflow.execution_lane,
             ).where(Workflow.id == UUID(workflow_id))
         )
@@ -82,7 +137,15 @@ async def _row_identity(
     return (
         row.name,
         row.organization_id or caller_org,
-        workflow_request_bytes(row.learned_memory_bytes, row.memory_request_mib),
+        await _workflow_request(
+            db,
+            UUID(workflow_id),
+            learned_memory_bytes=row.learned_memory_bytes,
+            memory_request_mib=row.memory_request_mib,
+            learned_memory_code_hash=row.learned_memory_code_hash,
+            solution_id=row.solution_id,
+            path=row.path,
+        ),
         row.execution_lane,
     )
 
@@ -93,14 +156,26 @@ async def _request_for(db: AsyncSession, pending: PendingExecution) -> int:
         return workflow_request_bytes(None)
     row = (
         await db.execute(
-            select(Workflow.learned_memory_bytes, Workflow.memory_request_mib).where(
-                Workflow.id == UUID(pending["workflow_id"])
-            )
+            select(
+                Workflow.learned_memory_bytes,
+                Workflow.memory_request_mib,
+                Workflow.learned_memory_code_hash,
+                Workflow.solution_id,
+                Workflow.path,
+            ).where(Workflow.id == UUID(pending["workflow_id"]))
         )
     ).one_or_none()
     if row is None:
         return workflow_request_bytes(None)
-    return workflow_request_bytes(row.learned_memory_bytes, row.memory_request_mib)
+    return await _workflow_request(
+        db,
+        UUID(pending["workflow_id"]),
+        learned_memory_bytes=row.learned_memory_bytes,
+        memory_request_mib=row.memory_request_mib,
+        learned_memory_code_hash=row.learned_memory_code_hash,
+        solution_id=row.solution_id,
+        path=row.path,
+    )
 
 
 async def stage_workflow_run(
@@ -111,8 +186,9 @@ async def stage_workflow_run(
     record_exists: bool,
 ) -> AcceptedRun:
     """Add the run's durable records to the caller's transaction."""
-    from shared.execution_provenance import execution_provenance
+    from shared.execution_provenance import PERSONAL_TOOL_USER_KEY, execution_provenance
 
+    validate_jsonb_text(pending, subject="Workflow run input")
     provenance = execution_provenance(pending.get("execution_origin"), pending.get("agent_id"))
     execution_id = UUID(pending["execution_id"])
     if record_exists:
@@ -138,7 +214,11 @@ async def stage_workflow_run(
                 executed_by_name=pending["user_name"],
                 form_id=UUID(pending["form_id"]) if pending["form_id"] else None,
                 api_key_id=UUID(pending["api_key_id"]) if pending["api_key_id"] else None,
-                execution_context={"is_platform_admin": pending["is_platform_admin"]},
+                execution_context={
+                    "is_platform_admin": pending["is_platform_admin"],
+                    **({PERSONAL_TOOL_USER_KEY: pending["user_id"]}
+                       if provenance.origin == "agent" and message.get("personal_tool") is True else {}),
+                },
                 execution_origin=provenance.origin,
                 execution_lane=execution_lane,
                 agent_id=provenance.agent_id,

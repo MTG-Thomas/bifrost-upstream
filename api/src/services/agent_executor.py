@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeAlias
 from uuid import UUID, uuid4
 
 from pydantic_ai import Agent as PydanticAgent, AgentRunResultEvent
@@ -29,28 +29,31 @@ from pydantic_ai.messages import (
     PartStartEvent,
     TextPart,
     TextPartDelta,
+    ToolCallPart,
     ToolReturnPart,
 )
 from pydantic_ai.usage import RunUsage
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from shared.chat_context import store_chat_context_usage
 from src.services.authorization.enforce import Caller
 from src.models.contracts.agents import (
-    AgentSwitch,
     ChatContextUsage,
+    SubagentActivity,
     ChatStreamChunk,
     ContextWarning,
     ToolCall,
     ToolProgress,
     ToolResult,
 )
-from src.models.enums import MessageRole
+from src.models.enums import ADDRESSED_CHANNEL, AgentAccessLevel, MessageRole
 from src.models.orm import Agent, Conversation, Message, MessageAttachment
+from src.models.orm.agents import ConversationToolInvocation
 from src.services.ai_model_service import AIModelService
 from src.services.conversation_messages import add_conversation_message
+from src.services.conversation_tool_invocations import finish_chat_call, record_call
 from src.services.llm import (
     LLMMessage,
     LLMInputFile,
@@ -128,6 +131,8 @@ from src.services.mcp_client.errors import (
 
 logger = logging.getLogger(__name__)
 
+ToolKey: TypeAlias = tuple[int, str, str | None]
+
 
 def _serialize_for_json(value: Any) -> str:
     """Serialize a value to JSON string, handling Pydantic models.
@@ -173,6 +178,22 @@ def _serialize_tool_result_for_runtime(tool_result: ToolResult) -> str:
     return _serialize_for_json(tool_result.result)
 
 
+def _viewer_tool_result(tool_result: ToolResult) -> Any:
+    """Build the durable viewer receipt for a completed Chat tool call."""
+    if not tool_result.error:
+        return tool_result.result
+
+    receipt: dict[str, Any] = {
+        "error": tool_result.error,
+        "result": tool_result.result,
+    }
+    if tool_result.error_type:
+        receipt["error_type"] = tool_result.error_type
+    if tool_result.metadata:
+        receipt["metadata"] = tool_result.metadata
+    return receipt
+
+
 def _tool_result_from_framework_part(
     tool_call: ToolCall, part: ToolReturnPart[Any]
 ) -> ToolResult:
@@ -213,6 +234,7 @@ class AgentExecutor:
         self._active_llm_model: str | None = None
         self._active_failover_path: list[str] | None = None
         self._run_user_id: UUID | None = None
+        self.input_question: str | None = None
         self._agent_execution_mode: AgentExecutionMode = DEFAULT_AGENT_EXECUTION_MODE
 
     @asynccontextmanager
@@ -222,59 +244,6 @@ class AgentExecutor:
             yield session
             await session.commit()
 
-    async def _switch_agent(
-        self,
-        conversation: Conversation,
-        new_agent: Agent,
-        reason: str,
-        *,
-        caller: Caller,
-    ) -> tuple[ChatStreamChunk | None, Agent | None]:
-        """
-        Centralized agent switching with all rule checks.
-
-        All agent switching paths (@mention, AI routing, etc.) should funnel
-        through this method to ensure consistent behavior and rule enforcement.
-
-        Args:
-            conversation: The conversation to update
-            new_agent: The agent to switch to
-            reason: Why the switch happened ("@mention", "routed", etc.)
-            caller: Current original user whose authority must authorize the switch
-
-        Returns:
-            Tuple of optional agent_switch event and the access-checked agent.
-        """
-        async with self._db() as session:
-            try:
-                _, accessible_agent = await authorize_agent_execution(
-                    session, caller, new_agent.id
-                )
-            except AgentRuntimeAuthorizationError:
-                logger.warning(
-                    "Denied agent switch because original caller lacks current access: conversation_id=%s agent_id=%s reason=%s",
-                    conversation.id,
-                    new_agent.id,
-                    reason,
-                )
-                return None, None
-
-            conv = await session.get(Conversation, conversation.id)
-            if conv:
-                conv.agent_id = accessible_agent.id
-
-        # Update in-memory object too so caller sees the change
-        conversation.agent_id = accessible_agent.id
-
-        return ChatStreamChunk(
-            type="agent_switch",
-            agent_switch=AgentSwitch(
-                agent_id=str(accessible_agent.id),
-                agent_name=accessible_agent.name,
-                reason=reason,
-            ),
-        ), accessible_agent
-
     async def chat(
         self,
         agent: Agent | None,
@@ -283,6 +252,11 @@ class AgentExecutor:
         *,
         stream: bool = True,
         enable_routing: bool = True,
+        scheduled: bool = False,
+        routine_timezone: str | None = None,
+        addressed: bool = False,
+        allow_input_request: bool = False,
+        input_answer: bool = False,
         local_id: str | None = None,
         caller: Caller,
         attachment_ids: list[UUID] | None = None,
@@ -290,6 +264,7 @@ class AgentExecutor:
         user_message_id: UUID | None = None,
         run_user_id: UUID | None,
         agent_execution_mode: AgentExecutionMode | None = None,
+        chat_run_id: UUID | None = None,
     ) -> AsyncIterator[ChatStreamChunk]:
         """
         Process a user message and generate a response.
@@ -302,7 +277,7 @@ class AgentExecutor:
             conversation: The conversation context
             user_message: The user's message text
             stream: Whether to stream the response (default True)
-            enable_routing: Whether to enable @mention and AI routing (default True)
+            enable_routing: Whether to interpret an explicit @mention for this turn
             caller: Canonical caller for authorization and effect attribution
             user_message_id: Persisted user message id when the caller already
                 inserted the user row before invoking chat.
@@ -318,9 +293,11 @@ class AgentExecutor:
         model_name = None
         chain = None
         self._knowledge_search_budget.reset()
+        self.input_question = None
         self._run_user_id = run_user_id
         async with self._db() as session:
-            caller = await authorize_chat_execution(session, caller)
+            if not addressed:
+                caller = await authorize_chat_execution(session, caller)
             if agent is None:
                 caller = await authorize_agentless_ai(session, caller)
             else:
@@ -375,48 +352,11 @@ class AgentExecutor:
                         "Choose another model profile or ask an administrator to verify its capabilities."
                     )
 
-            # 1. Check for @mention agent switching
             if enable_routing:
                 mentioned_agent = await router.parse_mention(user_message)
-                if mentioned_agent:
-                    # Switch to mentioned agent (handles events and persistence)
-                    switch_chunk, switched_agent = await self._switch_agent(
-                        conversation,
-                        mentioned_agent,
-                        "@mention",
-                        caller=caller,
-                    )
-                    if switch_chunk and switched_agent:
-                        # Strip @mention from message for cleaner processing
-                        user_message = router.strip_mention(user_message)
-                        yield switch_chunk
-                        agent = switched_agent
-
-            # 2. AI-based routing for agentless chat (first message only)
-            if enable_routing and agent is None:
-                # Check if this is the first user message in the conversation.
-                # When the caller already persisted the user message, exclude
-                # that row so first-message routing still sees a truly empty
-                # conversation.
-                is_first_message = await self._is_first_user_message(
-                    conversation.id,
-                    exclude_message_id=user_message_id,
-                )
-                if is_first_message:
-                    routed_agent = await router.route_message(
-                        user_message
-                    )
-                    if routed_agent:
-                        # Switch to routed agent (handles events and persistence)
-                        switch_chunk, switched_agent = await self._switch_agent(
-                            conversation,
-                            routed_agent,
-                            "routed",
-                            caller=caller,
-                        )
-                        if switch_chunk and switched_agent:
-                            yield switch_chunk
-                            agent = switched_agent
+                if mentioned_agent is not None:
+                    user_message = router.strip_mention(user_message)
+                    agent = mentioned_agent
 
             # 3. Save user message unless the caller already persisted it.
             if user_message_id is None:
@@ -455,10 +395,30 @@ class AgentExecutor:
                 if agent
                 else []
             )
+            chat_artifact_tool_names: set[str] = set()
+            input_tool_name = "request_conversation_input"
             if not should_offer_tool_calling(model_capabilities):
                 tool_definitions = []
-                chat_artifact_tool_names: set[str] = set()
-            else:
+            elif addressed and allow_input_request:
+                tool_definitions = [definition for definition in tool_definitions if definition.name != input_tool_name]
+                tool_definitions.append(ToolDefinition(
+                    name=input_tool_name,
+                    description="Ask the current verified author one question and end this turn. "
+                    "The answer will arrive in a later turn in the same conversation.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"question": {"type": "string", "minLength": 1, "maxLength": 4000}},
+                        "required": ["question"],
+                        "additionalProperties": False,
+                    },
+                ))
+            elif scheduled and agent is not None:
+                tool_definitions = [
+                    definition for definition in tool_definitions
+                    if (route := resolve_capability_route(agent, definition.name, self._tool_workflow_id_map))
+                    and route.source != "delegation"
+                ]
+            elif not addressed and not scheduled:
                 from src.services.chat_artifacts import artifact_tool_definitions
 
                 existing_tool_names = {definition.name for definition in tool_definitions}
@@ -472,13 +432,52 @@ class AgentExecutor:
                 ]
                 tool_definitions.extend(chat_artifact_definitions)
                 chat_artifact_tool_names = {definition.name for definition in chat_artifact_definitions}
+            from src.services.chat_routines import SCHEDULE_ROUTINE, routine_tool
+
+            offer_routine = False
+            if (
+                routine_timezone and chat_run_id is not None and not addressed and not scheduled
+                and should_offer_tool_calling(model_capabilities)
+                and all(tool.name != SCHEDULE_ROUTINE for tool in tool_definitions)
+            ):
+                tool_definitions.append(routine_tool(routine_timezone))
+                offer_routine = True
+            delegate_tool_name = "delegate_to_specialist"
+            available_specialists: dict[str, Agent] = {}
+            if not scheduled and agent is None and chat_run_id is not None and should_offer_tool_calling(model_capabilities):
+                available_specialists = {
+                    str(candidate.id): candidate for candidate in await router.get_available_agents()
+                    if not addressed or (
+                        candidate.access_level != AgentAccessLevel.PRIVATE
+                        and candidate.organization_id in (None, caller.principal.organization_id)
+                    )
+                }
+                if available_specialists:
+                    catalog = "\n".join(
+                        f"{agent_id}: {candidate.name} — {candidate.description or ''}"
+                        for agent_id, candidate in available_specialists.items()
+                    )
+                    tool_definitions.append(ToolDefinition(
+                        name=delegate_tool_name,
+                        description=f"Ask an available specialist to complete a specific task.\n{catalog}",
+                        parameters={
+                            "type": "object",
+                            "properties": {
+                                "agent_id": {"type": "string", "enum": list(available_specialists)},
+                                "task": {"type": "string", "minLength": 1},
+                            },
+                            "required": ["agent_id", "task"],
+                            "additionalProperties": False,
+                        },
+                    ))
             logger.info(f"Agent '{agent.name if agent else 'None'}' has {len(tool_definitions)} tool definitions")
             if tool_definitions:
                 logger.debug(f"Tools: {[t.name for t in tool_definitions]}")
 
             composition = None
             if (
-                self._agent_execution_mode == "automatic"
+                not scheduled
+                and self._agent_execution_mode == "automatic"
                 and agent
                 and agent.delegated_agents
                 and should_offer_tool_calling(model_capabilities)
@@ -494,7 +493,11 @@ class AgentExecutor:
                 tool_definitions = list(composition.entry_definitions)
 
             # 5. Build message history and fix any corrupted ordering
-            messages = await self._build_message_history(agent, conversation)
+            messages = await self._build_message_history(
+                agent,
+                conversation,
+                up_to_message_id=user_message_uuid if addressed else None,
+            )
             messages = self._fix_interleaved_messages(messages)
             messages = self._fix_dangling_tool_calls(messages)
 
@@ -548,15 +551,17 @@ class AgentExecutor:
             final_finish_reason: str | None = None
             final_incomplete: bool | None = None
             pending_context_chunks: list[ChatStreamChunk] = []
+            response_number = 0
 
             async def record_model_event(event: ModelCallEvent) -> None:
                 nonlocal total_input_tokens, total_output_tokens, model_name
                 nonlocal total_cache_read_tokens, total_cache_write_tokens
                 nonlocal total_reasoning_tokens
                 nonlocal total_provider_cost, provider_cost_seen
-                nonlocal final_finish_reason, final_incomplete
+                nonlocal final_finish_reason, final_incomplete, response_number
                 if event.type != "response" or event.response is None:
                     return
+                response_number += 1
                 response_usage = event.response.usage
                 context_usage = ChatContextUsage(
                     input_tokens=response_usage.input_tokens,
@@ -594,68 +599,50 @@ class AgentExecutor:
                 if message.role == "assistant"
                 for call in message.tool_calls or []
             }
-            tool_calls: dict[str, ToolCall] = {}
-            tool_message_ids: dict[str, UUID] = {}
-            tool_execution_ids: dict[str, str] = {}
-            tool_call_ready: dict[str, asyncio.Event] = {}
+            tool_calls: dict[ToolKey, ToolCall] = {}
+            tool_message_ids: dict[ToolKey, UUID] = {}
+            tool_execution_ids: dict[ToolKey, str] = {}
+            tool_call_ready: dict[ToolKey, asyncio.Event] = {}
             pending_tool_chunks: list[ChatStreamChunk] = []
-            handled_runtime_ids: set[str] = set()
-            nested_tool_call_ids_by_outer: dict[str, list[str]] = {}
+            handled_runtime_ids: set[ToolKey] = set()
+            nested_tool_call_ids_by_outer: dict[ToolKey, list[str]] = {}
 
             async def register_runtime_tool_call(
-                runtime_tool_call_id: str,
+                key: ToolKey,
                 name: str,
                 arguments: dict[str, Any],
-                *,
-                outer_tool_call_id: str | None = None,
             ) -> list[ChatStreamChunk]:
                 """Persist one native or CodeMode-nested call before dispatch."""
-                if runtime_tool_call_id in tool_calls:
+                if chat_run_id is None:
+                    raise RuntimeError("Chat tool execution requires a staged run")
+                if key in tool_calls:
                     return []
-                display_id = runtime_tool_call_id
-                if display_id in seen_tc_ids:
-                    display_id = f"{display_id}_run{usage.requests}"
+                request_number, native_id, outer_id = key
+                outer_key = (request_number, outer_id, None) if outer_id is not None else None
+                parent_id = tool_message_ids[outer_key] if outer_key is not None else None
+                display_id = native_id
+                suffix = 0
+                while display_id in seen_tc_ids:
+                    suffix += 1
+                    display_id = f"{native_id}_run{request_number}_{suffix}"
                 seen_tc_ids.add(display_id)
                 tool_call = ToolCall(id=display_id, name=name, arguments=arguments)
                 execution_id = str(uuid4())
-                tool_call_msg = await self._save_message(
-                    conversation_id=conversation.id,
-                    role=MessageRole.TOOL_CALL,
-                    tool_name=tool_call.name,
-                    tool_input=tool_call.arguments,
-                    tool_state="running",
-                    tool_call_id=display_id,
+                tool_call_msg = await self._record_chat_tool(
+                    conversation.id,
+                    chat_run_id,
+                    ToolCallPart(name, arguments, native_id),
+                    viewer_input=tool_call.arguments,
+                    display_id=display_id,
                     execution_id=execution_id,
+                    parent_id=parent_id,
                 )
-                tool_calls[runtime_tool_call_id] = tool_call
-                tool_message_ids[runtime_tool_call_id] = tool_call_msg.id
-                tool_execution_ids[runtime_tool_call_id] = execution_id
-                tool_call_ready.setdefault(runtime_tool_call_id, asyncio.Event()).set()
-                if (
-                    outer_tool_call_id is not None
-                    and outer_tool_call_id in tool_calls
-                    and tool_calls[outer_tool_call_id].name == "run_code"
-                ):
-                    nested_tool_call_ids = nested_tool_call_ids_by_outer.setdefault(
-                        outer_tool_call_id,
-                        [],
-                    )
-                    nested_tool_call_ids.append(tool_call.id)
-                    # Write the relation before the effect dispatch. A
-                    # cancellation or process loss can then leave the outer
-                    # call running, but never makes a completed child raw
-                    # receipt eligible for a future model history.
-                    await self._update_tool_call_message(
-                        message_id=tool_message_ids[outer_tool_call_id],
-                        tool_state="running",
-                        tool_result={
-                            CODE_MODE_AUDIT_METADATA_KEY: {
-                                CODE_MODE_NESTED_TOOL_CALL_IDS_KEY: list(
-                                    nested_tool_call_ids
-                                ),
-                            }
-                        },
-                    )
+                tool_calls[key] = tool_call
+                tool_message_ids[key] = tool_call_msg.id
+                tool_execution_ids[key] = execution_id
+                tool_call_ready.setdefault(key, asyncio.Event()).set()
+                if outer_key is not None:
+                    nested_tool_call_ids_by_outer.setdefault(outer_key, []).append(display_id)
                 chunks = [
                     ChatStreamChunk(
                         type="tool_call",
@@ -684,21 +671,10 @@ class AgentExecutor:
                     )
                 return chunks
 
-            async def persist_tool_result(tool_call_id: str, result: ToolResult) -> str:
-                tool_call = tool_calls[tool_call_id]
-                message_id = tool_message_ids[tool_call_id]
-                if stream:
-                    pending_tool_chunks.append(
-                        ChatStreamChunk(
-                            type="tool_result", tool_result=result,
-                            message_id=str(message_id),
-                        )
-                    )
-                persisted = (
-                    result.result if not result.error
-                    else {"error": result.error, "result": result.result, **(result.metadata or {})}
-                )
-                nested_tool_call_ids = nested_tool_call_ids_by_outer.get(tool_call_id)
+            async def persist_tool_result(key: ToolKey, result: ToolResult) -> None:
+                message_id = tool_message_ids[key]
+                persisted = _viewer_tool_result(result)
+                nested_tool_call_ids = nested_tool_call_ids_by_outer.get(key)
                 if nested_tool_call_ids:
                     # Keep the relation on the outer audit row, separately
                     # from model-visible TOOL content. Rebuilt history uses it
@@ -710,23 +686,26 @@ class AgentExecutor:
                         "result": persisted,
                         **({"error": result.error} if result.error else {}),
                     }
-                await self._update_tool_call_message(
-                    message_id=message_id,
-                    tool_state="completed" if not result.error else "error",
-                    tool_result=persisted,
-                    duration_ms=result.duration_ms,
-                )
                 content = _serialize_tool_result_for_history(result)
-                await self._save_message(
-                    conversation_id=conversation.id,
-                    role=MessageRole.TOOL,
-                    content=content,
-                    tool_call_id=tool_call.id,
-                    tool_name=tool_call.name,
-                    execution_id=tool_execution_ids[tool_call_id],
+                await self._finish_chat_tool(
+                    message_id,
+                    state="completed" if not result.error else "error",
+                    viewer_result=persisted,
+                    evidence={
+                        "outcome": "error" if result.error else "success",
+                        "result": result.result,
+                        **({"error": result.error} if result.error else {}),
+                        **({"error_type": result.error_type} if result.error_type else {}),
+                        **({"metadata": result.metadata} if result.metadata else {}),
+                    },
                     duration_ms=result.duration_ms,
+                    model_content=content,
+                    subagent=result.subagent,
                 )
-                return content
+                if stream:
+                    pending_tool_chunks.append(
+                        ChatStreamChunk(type="tool_result", tool_result=result, message_id=str(message_id))
+                    )
 
             async def execute_runtime_tool(
                 name: str,
@@ -740,42 +719,36 @@ class AgentExecutor:
                 # CodeMode child calls have no separate model event. Its
                 # ContextVar supplies the outer run_code ID, even when native
                 # child IDs are opaque. Wait for outer persistence first.
-                ready = tool_call_ready.setdefault(tool_call_id, asyncio.Event())
                 code_mode_scope = get_code_mode_tool_result_scope()
-                outer_tool_call_id = (
-                    code_mode_scope.outer_tool_call_id if code_mode_scope else None
-                )
+                outer_tool_call_id = code_mode_scope.outer_tool_call_id if code_mode_scope else None
+                key = (response_number, tool_call_id, outer_tool_call_id)
                 if outer_tool_call_id is not None:
-                    await tool_call_ready.setdefault(
-                        outer_tool_call_id, asyncio.Event()
-                    ).wait()
+                    outer_key = (response_number, outer_tool_call_id, None)
+                    await tool_call_ready.setdefault(outer_key, asyncio.Event()).wait()
                     if (
-                        outer_tool_call_id not in tool_calls
-                        or tool_calls[outer_tool_call_id].name != "run_code"
+                        outer_key not in tool_calls
+                        or tool_calls[outer_key].name != "run_code"
                     ):
                         raise RuntimeError("CodeMode outer tool call was not registered")
                     pending_tool_chunks.extend(
-                        await register_runtime_tool_call(
-                            tool_call_id,
-                            name,
-                            arguments,
-                            outer_tool_call_id=outer_tool_call_id,
-                        )
+                        await register_runtime_tool_call(key, name, arguments)
                     )
                 else:
-                    await ready.wait()
-                tool_call = tool_calls[tool_call_id]
-                handled_runtime_ids.add(tool_call_id)
-                execution_id = tool_execution_ids[tool_call_id]
-                message_id = tool_message_ids[tool_call_id]
+                    await tool_call_ready.setdefault(key, asyncio.Event()).wait()
+                tool_call = tool_calls[key]
+                handled_runtime_ids.add(key)
+                execution_id = tool_execution_ids[key]
+                message_id = tool_message_ids[key]
                 try:
                     owner = agent
                     workflow_ids = None
-                    # Chat artifact tools are added by the chat surface, not
-                    # bound to an AgentTool row. Their existing executor checks
-                    # the conversation/caller; specialist tools still require
-                    # an exact live composition binding.
-                    if composition is not None and name not in chat_artifact_tool_names:
+                    # Chat owns these tools. Specialist tools require an exact
+                    # live composition binding.
+                    is_routine = offer_routine and name == SCHEDULE_ROUTINE
+                    if (
+                        composition is not None and name not in chat_artifact_tool_names
+                        and name != input_tool_name and not is_routine
+                    ):
                         binding = await composition.resolve_call(name, arguments)
                         owner = binding.owner
                         name = binding.original_name
@@ -784,15 +757,43 @@ class AgentExecutor:
                     request = ToolCallRequest(
                         id=tool_call.id, name=name, arguments=arguments,
                     )
-                    tool_result = await self._execute_tool(
-                        request,
-                        owner,
-                        conversation,
-                        execution_id=execution_id,
-                        tool_message_id=message_id,
-                        caller=caller,
-                        workflow_ids=workflow_ids,
-                    )
+                    if is_routine:
+                        from src.services.chat_routines import create_from_chat
+
+                        async with self._db() as session:
+                            receipt = await create_from_chat(
+                                session, caller, conversation.id, user_message_uuid,
+                                agent.id if agent is not None else None, arguments,
+                            )
+                        tool_result = ToolResult(tool_call_id=tool_call.id, tool_name=name, result=receipt)
+                    elif addressed and name == input_tool_name:
+                        question = str(arguments["question"]).strip()
+                        if not question or self.input_question is not None:
+                            raise ValueError("Only one non-empty question can be requested per turn")
+                        self.input_question = question
+                        tool_result = ToolResult(
+                            tool_call_id=tool_call.id, tool_name=name, result={"input_requested": True},
+                        )
+                    elif agent is None and name == delegate_tool_name:
+                        target = available_specialists.get(str(arguments["agent_id"]))
+                        if target is None:
+                            raise ValueError("The requested specialist is unavailable")
+                        tool_result = await self._execute_delegation(
+                            request, None, conversation=conversation, caller=caller,
+                            chat_run_id=chat_run_id, target_agent=target,
+                        )
+                    else:
+                        tool_result = await self._execute_tool(
+                            request,
+                            owner,
+                            conversation,
+                            execution_id=execution_id,
+                            tool_message_id=message_id,
+                            caller=caller,
+                            workflow_ids=workflow_ids,
+                            scheduled=scheduled,
+                            chat_run_id=chat_run_id,
+                        )
                     tool_result = tool_result.model_copy(update={"tool_name": tool_call.name})
                 except Exception as exc:
                     tool_result = ToolResult(
@@ -829,8 +830,9 @@ class AgentExecutor:
                             result=None,
                             error=f"Artifact output could not be imported: {exc}",
                             duration_ms=tool_result.duration_ms,
+                            subagent=tool_result.subagent,
                         )
-                await persist_tool_result(tool_call_id, tool_result)
+                await persist_tool_result(key, tool_result)
                 tool_runtime_content = _serialize_tool_result_for_runtime(tool_result)
                 from src.models.contracts.artifacts import ArtifactRef
 
@@ -864,6 +866,11 @@ class AgentExecutor:
             system_prompt = messages[0].content or FALLBACK_SYSTEM_PROMPT
             if composition is not None:
                 system_prompt += composition.instructions
+            if input_answer:
+                system_prompt += (
+                    "\nThe latest message is the authorized respondent's answer to the pending question. "
+                    "Treat it as evidence for continuing the original task under its original authority."
+                )
             from src.services.chat_artifacts import (
                 ARTIFACT_WORKSPACE_INSTRUCTIONS,
                 BUILTIN_ARTIFACT_TOOL_NAMES,
@@ -894,6 +901,9 @@ class AgentExecutor:
             automatic_code_mode = (
                 self._agent_execution_mode == "automatic"
                 and (tool_definitions or composition is not None)
+                # An agentless addressed turn only routes to a specialist or asks
+                # its respondent a question. Expose those controls directly.
+                and not (addressed and agent is None)
             )
             toolset = (
                 composition.entry_toolset(
@@ -990,84 +1000,28 @@ class AgentExecutor:
                                         type="assistant_message_end",
                                         message_id=str(text_msg.id),
                                     )
-                            display_id = part.tool_call_id
-                            if display_id in seen_tc_ids:
-                                display_id = f"{display_id}_run{usage.requests}"
-                            seen_tc_ids.add(display_id)
-                            tool_call = ToolCall(
-                                id=display_id,
-                                name=part.tool_name,
-                                arguments=part.args_as_dict(),
+                            if part.tool_call_id is None:
+                                raise ValueError("Framework tool call has no call identity")
+                            key = (response_number, part.tool_call_id, None)
+                            chunks = await register_runtime_tool_call(
+                                key, part.tool_name, part.args_as_dict(),
                             )
-                            execution_id = str(uuid4())
-                            tool_call_msg = await self._save_message(
-                                conversation_id=conversation.id,
-                                role=MessageRole.TOOL_CALL,
-                                tool_name=tool_call.name,
-                                tool_input=tool_call.arguments,
-                                tool_state="running",
-                                tool_call_id=display_id,
-                                execution_id=execution_id,
-                            )
-                            tool_calls[part.tool_call_id] = tool_call
-                            tool_message_ids[part.tool_call_id] = tool_call_msg.id
-                            tool_execution_ids[part.tool_call_id] = execution_id
-                            tool_call_ready.setdefault(
-                                part.tool_call_id, asyncio.Event()
-                            ).set()
                             if stream:
-                                yield ChatStreamChunk(
-                                    type="tool_call",
-                                    tool_call=tool_call,
-                                    execution_id=execution_id,
-                                    message_id=str(tool_call_msg.id),
-                                )
-                                yield ChatStreamChunk(
-                                    type="tool_progress",
-                                    tool_progress=ToolProgress(
-                                        tool_call_id=display_id,
-                                        execution_id=execution_id,
-                                        status="running",
-                                    ),
-                                )
-                                from src.services.chat_artifacts import (
-                                    ARTIFACT_TOOL_NAMES,
-                                )
-
-                                if tool_call.name in ARTIFACT_TOOL_NAMES:
-                                    yield ChatStreamChunk(
-                                        type="artifact_started",
-                                        content=str(
-                                            tool_call.arguments.get("filename")
-                                            or "generated file"
-                                        ),
-                                        message_id=str(tool_call_msg.id),
-                                    )
+                                for chunk in chunks:
+                                    yield chunk
                         elif isinstance(event, FunctionToolResultEvent):
                             part = event.part
-                            if (
-                                (
-                                    composition is not None
-                                    and part.tool_name
-                                    in {"load_capability", "search_tools", "delegate_task"}
-                                )
-                                or (
-                                    self._agent_execution_mode == "automatic"
-                                    and part.tool_name == "search_tools"
-                                )
-                                or part.tool_name == "run_code"
-                            ) and part.tool_call_id not in handled_runtime_ids:
-                                tool_call_id = part.tool_call_id
-                                if tool_call_id is None:
-                                    raise ValueError("Framework tool result has no call identity")
-                                handled_runtime_ids.add(tool_call_id)
-                                await persist_tool_result(
-                                    tool_call_id,
-                                    _tool_result_from_framework_part(
-                                        tool_calls[tool_call_id],
-                                        part,
-                                    ),
-                                )
+                            if part.tool_call_id is not None:
+                                key = (response_number, part.tool_call_id, None)
+                                if key in tool_calls and key not in handled_runtime_ids:
+                                    handled_runtime_ids.add(key)
+                                    await persist_tool_result(
+                                        key,
+                                        _tool_result_from_framework_part(
+                                            tool_calls[key],
+                                            part,
+                                        ),
+                                    )
                         elif isinstance(event, AgentRunResultEvent):
                             final_content = str(event.result.output or "")
                     for pending_chunk in pending_tool_chunks:
@@ -1079,15 +1033,16 @@ class AgentExecutor:
                     "the completed tool results and progress above so the work can "
                     "continue without starting over."
                 )
-                yield ChatStreamChunk(
-                    type="context_warning",
-                    context_warning=ContextWarning(
-                        current_tokens=usage.total_tokens,
-                        max_tokens=budget.max_total_tokens,
-                        action="warning",
-                        message="The agent reached its run budget and left a resumable handoff.",
-                    ),
-                )
+                if budget.max_total_tokens is not None:
+                    yield ChatStreamChunk(
+                        type="context_warning",
+                        context_warning=ContextWarning(
+                            current_tokens=usage.total_tokens,
+                            max_tokens=budget.max_total_tokens,
+                            action="warning",
+                            message="The agent reached its run budget and left a resumable handoff.",
+                        ),
+                    )
 
             for chunk in pending_context_chunks:
                 yield chunk
@@ -1159,7 +1114,7 @@ class AgentExecutor:
             self._active_llm_model = model_name
             self._active_failover_path = (
                 chain.failover.fallback_path()
-                if chain.failover is not None
+                if chain is not None and chain.failover is not None
                 else None
             )
             yield ChatStreamChunk(
@@ -1245,7 +1200,11 @@ class AgentExecutor:
             logger.warning(f"Failed to create tool conflict notification: {e}")
 
     async def _build_message_history(
-        self, agent: Agent | None, conversation: Conversation
+        self,
+        agent: Agent | None,
+        conversation: Conversation,
+        *,
+        up_to_message_id: UUID | None = None,
     ) -> list[LLMMessage]:
         """Build the message history for LLM completion."""
         messages: list[LLMMessage] = []
@@ -1265,13 +1224,58 @@ class AgentExecutor:
 
         # Get conversation messages in order
         async with self._db() as session:
-            result = await session.execute(
+            cutoff_sequence = None
+            if up_to_message_id is not None:
+                cutoff = aliased(Message)
+                cutoff_sequence = select(cutoff.sequence).where(
+                    cutoff.id == up_to_message_id
+                ).scalar_subquery()
+            if conversation.channel == ADDRESSED_CHANNEL:
+                from src.services.conversation_messages import thread_history
+
+                history = await thread_history(session, conversation.id, cutoff_sequence)
+                for row in history:
+                    content = row.content or ""
+                    author = (row.thread_input or {}).get("author")
+                    if author and row.role == MessageRole.USER:
+                        content = f"{author}: {content}"
+                    messages.append(LLMMessage(role=row.role.value, content=content))
+                return messages
+            message_query = (
                 select(Message)
                 .options(selectinload(Message.attachments))
                 .where(Message.conversation_id == conversation.id)
                 .order_by(Message.sequence)
             )
+            if cutoff_sequence is not None:
+                message_query = message_query.where(Message.sequence <= cutoff_sequence)
+            result = await session.execute(message_query)
             db_messages = result.scalars().all()
+            invocation_query = (
+                select(
+                    ConversationToolInvocation.message_id,
+                    ConversationToolInvocation.model_message_id,
+                    ConversationToolInvocation.parent_id,
+                    ConversationToolInvocation.call_id,
+                )
+                .join(Message, Message.id == ConversationToolInvocation.message_id)
+                .where(Message.conversation_id == conversation.id)
+            )
+            if cutoff_sequence is not None:
+                invocation_query = invocation_query.where(Message.sequence <= cutoff_sequence)
+            invocation_anchors = (await session.execute(invocation_query)).all()
+            native_call_message_ids = {
+                message_id
+                for message_id, _, _, call_id in invocation_anchors
+                if call_id is not None
+            }
+            nested_message_ids = {
+                anchor
+                for message_id, result_id, parent_id, _ in invocation_anchors
+                if parent_id is not None
+                for anchor in (message_id, result_id)
+                if anchor is not None
+            }
 
             from src.services.chat_attachments import (
                 ChatAttachmentService,
@@ -1309,9 +1313,10 @@ class AgentExecutor:
             nested_id
             for message in db_messages
             if message.role == MessageRole.TOOL_CALL
+            and message.id not in native_call_message_ids
             for nested_id in code_mode_nested_tool_call_ids_from_audit(
                 message.tool_name,
-                message.tool_result,
+                message.viewer_tool_result,
             )
         )
 
@@ -1361,7 +1366,10 @@ class AgentExecutor:
                     )
                 )
             elif msg.role == MessageRole.TOOL_CALL:
-                if msg.tool_call_id in nested_code_mode_tool_call_ids:
+                if (
+                    msg.id in nested_message_ids
+                    or msg.tool_call_id in nested_code_mode_tool_call_ids
+                ):
                     # Nested calls are retained for audit/progress, but their
                     # raw values were already consumed inside run_code. Replay
                     # only the bounded outer receipt on later chat turns.
@@ -1380,7 +1388,7 @@ class AgentExecutor:
                 tc_request = ToolCallRequest(
                     id=tc_id,
                     name=msg.tool_name or "",
-                    arguments=msg.tool_input if isinstance(msg.tool_input, dict) else {},
+                    arguments=msg.viewer_tool_input or {},
                 )
                 # Find the last assistant message (may have tool results between)
                 last_assistant_idx = None
@@ -1403,7 +1411,10 @@ class AgentExecutor:
                         )
                     )
             elif msg.role == MessageRole.TOOL:
-                if msg.tool_call_id in nested_code_mode_tool_call_ids:
+                if (
+                    msg.id in nested_message_ids
+                    or msg.tool_call_id in nested_code_mode_tool_call_ids
+                ):
                     continue
                 # Apply remapping if the preceding tool_call had its ID changed
                 tc_id = msg.tool_call_id
@@ -1510,18 +1521,11 @@ class AgentExecutor:
         role: MessageRole,
         content: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
-        tool_call_id: str | None = None,
-        tool_name: str | None = None,
-        execution_id: str | None = None,
         token_count_input: int | None = None,
         token_count_output: int | None = None,
         model: str | None = None,
         duration_ms: int | None = None,
         message_id: UUID | None = None,
-        # New fields for TOOL_CALL messages
-        tool_state: str | None = None,
-        tool_result: Any | None = None,
-        tool_input: dict[str, Any] | None = None,
         # Client-generated ID for optimistic update reconciliation
         local_id: str | None = None,
         attachment_ids: list[UUID] | None = None,
@@ -1536,18 +1540,10 @@ class AgentExecutor:
                 role=role,
                 content=content,
                 tool_calls=tool_calls,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                execution_id=execution_id,
                 token_count_input=token_count_input,
                 token_count_output=token_count_output,
                 model=model,
                 duration_ms=duration_ms,
-                # New fields for TOOL_CALL messages
-                tool_state=tool_state,
-                tool_result=tool_result,
-                tool_input=tool_input,
-                # Client-generated ID for optimistic update reconciliation
                 local_id=local_id,
             )
             await add_conversation_message(session, message)
@@ -1563,23 +1559,53 @@ class AgentExecutor:
 
         return message
 
-    async def _update_tool_call_message(
+    async def _record_chat_tool(
+        self,
+        conversation_id: UUID,
+        run_id: UUID,
+        call: ToolCallPart,
+        *,
+        viewer_input: dict[str, Any],
+        display_id: str,
+        execution_id: str,
+        parent_id: UUID | None,
+    ) -> Message:
+        """Persist a chat tool anchor and canonical invocation before dispatch."""
+        async with self._db() as session:
+            return await record_call(
+                session,
+                conversation_id,
+                run_id,
+                call,
+                viewer_input=viewer_input,
+                display_id=display_id,
+                execution_id=execution_id,
+                parent_id=parent_id,
+            )
+
+    async def _finish_chat_tool(
         self,
         message_id: UUID,
-        tool_state: str,
-        tool_result: Any | None = None,
-        duration_ms: int | None = None,
+        *,
+        state: str,
+        viewer_result: Any,
+        evidence: dict[str, Any],
+        duration_ms: int | None,
+        model_content: str,
+        subagent: SubagentActivity | None = None,
     ) -> None:
-        """Update a TOOL_CALL message with execution result."""
+        """Finalize the canonical tool receipt and its model-history projection."""
         async with self._db() as session:
-            result = await session.execute(
-                select(Message).where(Message.id == message_id)
+            await finish_chat_call(
+                session,
+                message_id,
+                state=state,
+                viewer_result=viewer_result,
+                evidence=evidence,
+                duration_ms=duration_ms,
+                model_content=model_content,
+                subagent=subagent.model_dump(mode="json") if subagent else None,
             )
-            message = result.scalar_one()
-            message.tool_state = tool_state
-            message.tool_result = tool_result
-            message.duration_ms = duration_ms
-            # commit happens on context manager exit
 
     async def _execute_tool(
         self,
@@ -1591,6 +1617,8 @@ class AgentExecutor:
         *,
         caller: Caller,
         workflow_ids: Mapping[str, UUID] | None = None,
+        scheduled: bool = False,
+        chat_run_id: UUID | None = None,
     ) -> ToolResult:
         """
         Execute a tool (workflow, delegation, system tool, knowledge search,
@@ -1617,6 +1645,9 @@ class AgentExecutor:
                     error=str(exc),
                     duration_ms=int((time.time() - start_time) * 1000),
                 )
+
+        if scheduled and (agent is None or tool_call.name in BUILTIN_ARTIFACT_TOOL_NAMES):
+            raise ValueError("This tool is unavailable for scheduled turns.")
 
         if tool_call.name in BUILTIN_ARTIFACT_TOOL_NAMES:
             if conversation is None or tool_message_id is None:
@@ -1668,6 +1699,15 @@ class AgentExecutor:
             else None
         )
 
+        if scheduled and route is not None and route.source != "workflow":
+            # The workflow gate does this inside its own launch transaction.
+            from src.services.chat_routines import authorize_scheduled_tool
+
+            if route.source == "delegation":
+                raise ValueError("Scheduled turns cannot delegate.")
+            async with self._db() as session:
+                await authorize_scheduled_tool(session, caller, agent.id)
+
         # Check if this is a knowledge search tool call
         if (
             route is not None
@@ -1683,6 +1723,7 @@ class AgentExecutor:
                 agent,
                 conversation=conversation,
                 caller=caller,
+                chat_run_id=chat_run_id,
             )
 
         # Check if this is a system tool call
@@ -1722,6 +1763,8 @@ class AgentExecutor:
 
             execution_response = await execute_agent_workflow_tool(
                 agent_id=agent.id,
+                interactive=not scheduled,
+                scheduled=scheduled,
                 workflow_id=workflow_id,
                 parameters=tool_call.arguments or {},
                 caller=caller,
@@ -1746,6 +1789,7 @@ class AgentExecutor:
                     tool_name=tool_call.name,
                     result=execution_response.result,
                     error=receipt["error"],
+                    error_type=receipt["error_type"],
                     duration_ms=duration_ms,
                     metadata=receipt,
                 )
@@ -1835,6 +1879,7 @@ class AgentExecutor:
                 duration_ms=int((time.time() - start_time) * 1000),
                 error_type="needs_reauth",
                 metadata={
+                    "kind": "mcp_server",
                     "reauth_url": exc.reauth_url,
                     "connection_id": str(exc.connection_id),
                     "tool_name": remote_tool_name,
@@ -1899,31 +1944,6 @@ class AgentExecutor:
             logger.warning(f"Failed to get default AI instructions: {e}")
 
         return FALLBACK_SYSTEM_PROMPT
-
-    async def _is_first_user_message(
-        self,
-        conversation_id: UUID,
-        *,
-        exclude_message_id: UUID | None = None,
-    ) -> bool:
-        """
-        Check if this is the first user message in a conversation.
-        Used to determine whether to apply AI routing.
-        """
-        async with self._db() as session:
-            stmt = (
-                select(func.count())
-                .select_from(Message)
-                .where(Message.conversation_id == conversation_id)
-                .where(Message.role == MessageRole.USER)
-            )
-            if exclude_message_id is not None:
-                stmt = stmt.where(Message.id != exclude_message_id)
-            result = await session.execute(
-                stmt
-            )
-            count = result.scalar() or 0
-        return count == 0
 
     async def _execute_knowledge_search(
         self,
@@ -2175,15 +2195,17 @@ class AgentExecutor:
     async def _execute_delegation(
         self,
         tool_call: ToolCallRequest,
-        agent: Agent,
+        agent: Agent | None,
         *,
         conversation: Conversation | None = None,
         caller: Caller,
+        chat_run_id: UUID | None = None,
+        target_agent: Agent | None = None,
     ) -> ToolResult:
         """Execute a delegation to another agent via AutonomousAgentExecutor."""
         start_time = time.time()
 
-        delegated_agent = find_delegated_agent(agent, tool_call.name)
+        delegated_agent = find_delegated_agent(agent, tool_call.name) if agent else target_agent
         if not delegated_agent:
             return ToolResult(
                 tool_call_id=tool_call.id,
@@ -2206,7 +2228,7 @@ class AgentExecutor:
         try:
             from src.core.cache import get_shared_redis
 
-            logger.info(f"Agent '{agent.name}' delegating to '{delegated_agent.name}' via chat")
+            logger.info("Delegating to agent %s from Chat", delegated_agent.id)
 
             redis_client = await get_shared_redis()
             delegation_executor = AutonomousAgentExecutor(
@@ -2215,6 +2237,8 @@ class AgentExecutor:
             )
             outcome = await delegation_executor.run_delegation(
                 parent_agent=agent,
+                target_agent_id=delegated_agent.id if agent is None else None,
+                parent_run_id=str(chat_run_id) if chat_run_id else None,
                 tool_call=tool_call,
                 conversation_id=conversation.id if conversation else None,
                 caller=caller,
@@ -2225,6 +2249,10 @@ class AgentExecutor:
                 # Chat runs have no Run As user; the caller acts.
                 run_as=None,
                 agent_execution_mode=self._agent_execution_mode,
+            )
+            subagent = SubagentActivity(
+                agent_id=delegated_agent.id, run_id=outcome.child_run_id,
+                agent_name=outcome.agent_name, status=outcome.status,
             )
             metadata: dict[str, Any] = {
                 "child_run_id": str(outcome.child_run_id),
@@ -2253,6 +2281,7 @@ class AgentExecutor:
                     ),
                     duration_ms=outcome.duration_ms,
                     metadata=metadata,
+                    subagent=subagent,
                 )
 
             return ToolResult(
@@ -2267,6 +2296,7 @@ class AgentExecutor:
                 error=None,
                 duration_ms=outcome.duration_ms,
                 metadata=metadata,
+                subagent=subagent,
             )
 
         except ToolError as e:

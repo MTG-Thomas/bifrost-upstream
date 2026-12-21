@@ -14,6 +14,9 @@ operations, and agent-summary backfills.
 Feature-specific rows that remain for API compatibility are projections; they
 do not own execution.
 
+During Compose upgrades, the [static worker handoff](../runbooks/static-worker-handoff.md)
+closes local platform-job admission alongside the other work types.
+
 ## When to use it
 
 Use a platform job when a unit of work is user-initiated or independently
@@ -158,13 +161,20 @@ start replacements. Cancellation and exhausted/non-retryable attempts retain
 their normal terminal outcomes. Concurrent API and worker recovery passes use
 the existing row locks and lease checks.
 
-The API's normal shutdown budget allows active agent work to drain for 300
-seconds; supported API deployments give the pod/process 310 seconds. Uvicorn
-may close WebSockets before lifespan shutdown begins. In that case the remote
-host releases its API ownership fence and lets a successor adopt physical
-children instead of interpreting the closed transport as a child failure. A
-connected launcher is drained through its canonical worker control before the
-fence is released.
+The API host also supervises jobs placed on the `trusted` backend. These
+attempts use the shared subprocess runner and lease recovery. They can access
+credentials mounted on the API deployment when their definition needs them.
+Physical workflow launchers claim only the `local` backend. OAuth token
+refresh and webhook renewal use trusted placement so their token exchanges
+can use deployment-provided assertions without putting files on workflow
+workers.
+
+During a compatible API rollout, the departing API closes admission and
+releases launcher ownership whether Uvicorn has closed the WebSocket yet or
+the connection is still open. The next owner reconciles the same physical
+children and pending results. A launcher that was draining stays closed to
+new claims. A physical launcher stop still uses a bounded shutdown grace.
+Jobs placed on the API itself (`trusted`) retain their existing lease recovery.
 
 The Kubernetes loops (the on-demand worker controller and the build-Job
 controller) normally run from the API, which has the base manifests' Role. The

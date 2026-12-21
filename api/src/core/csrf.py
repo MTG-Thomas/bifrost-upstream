@@ -11,6 +11,7 @@ Note: Bearer token authentication (Authorization header) does NOT require
 CSRF protection since the token is not automatically included by browsers.
 """
 
+import hmac
 import logging
 from typing import Awaitable, Callable
 
@@ -18,6 +19,10 @@ from fastapi import Request, Response, status
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
+from shared.auth_cookies import read_access_cookie
+from shared.browser_impersonation import IMPERSONATION_COOKIE_NAME
+from src.core.auth import bearer_scheme, select_http_auth_token
+from src.core.client_address import client_address
 from src.core.security import validate_csrf_token
 
 logger = logging.getLogger(__name__)
@@ -29,6 +34,9 @@ UNSAFE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 # Note: Auth routes use /auth prefix (no /api prefix)
 CSRF_EXEMPT_PATHS = {
     "/auth/login",
+    "/auth/magic-link/redeem",  # Strict Origin and one-use proof.
+    "/auth/magic-link/presentation",  # Read-only, with strict Origin checking.
+
     "/auth/register",
     "/auth/refresh",
     "/auth/app-frame-signin/exchange",  # Explicit one-use proof in request body.
@@ -69,9 +77,9 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 
     Only enforces CSRF for requests that:
     1. Use an unsafe HTTP method (POST, PUT, DELETE, PATCH)
-    2. Are authenticated via cookies (access_token cookie present)
-    3. Do NOT have an Authorization header (Bearer token auth)
-    4. Are NOT exempt paths (login, register, etc.)
+    2. Select a browser access or impersonation cookie as their credential,
+       without presenting that same credential as a bearer
+    3. Are NOT exempt paths (login, register, etc.)
 
     This allows API clients using Bearer tokens to work without CSRF,
     while protecting browser sessions that use cookies.
@@ -95,22 +103,29 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if path.startswith(CSRF_EXEMPT_PREFIXES):
             return await call_next(request)
 
-        # Only enforce CSRF for cookie-based auth
-        has_cookie_auth = "access_token" in request.cookies
-        has_embed_auth = "embed_token" in request.cookies
-        header_keys_lower = {k.lower() for k in request.headers.keys()}
-        has_bearer_auth = "authorization" in header_keys_lower
-        has_api_key_auth = "x-bifrost-key" in header_keys_lower
+        # Match the authentication dependency's parser and precedence. An
+        # impersonation marker can override an ordinary bearer credential;
+        # an embed cookie cannot override an access cookie.
+        credentials = await bearer_scheme(request)
+        bearer = credentials.credentials if credentials else None
+        selected = select_http_auth_token(request, bearer)
+        marker = request.cookies.get(IMPERSONATION_COOKIE_NAME)
+        access_cookie = read_access_cookie(request.cookies)
+        # A bearer that itself presents the marker is not ambient cookie
+        # authority: a cross-site page cannot set Authorization. App SDKs send
+        # the impersonation token as their bearer on same-origin requests, so
+        # the browser attaches the marker cookie with the same value.
+        bearer_presents_marker = (
+            marker is not None
+            and bearer is not None
+            and hmac.compare_digest(bearer.encode(), marker.encode())
+        )
+        uses_browser_cookie = bool(selected) and (
+            (bool(marker) and selected == marker and not bearer_presents_marker)
+            or (selected != bearer and selected == access_cookie)
+        )
 
-        # If using Bearer token, API key, or embed token, CSRF is not needed.
-        # Embed tokens are obtained via HMAC verification and are scoped —
-        # they cannot be forged by a CSRF attack since the attacker doesn't
-        # have the HMAC secret to obtain a valid embed token.
-        if has_bearer_auth or has_api_key_auth or has_embed_auth:
-            return await call_next(request)
-
-        # If using cookie auth, CSRF is required
-        if has_cookie_auth:
+        if uses_browser_cookie:
             csrf_cookie = request.cookies.get("csrf_token")
             csrf_header = request.headers.get("X-CSRF-Token")
 
@@ -120,9 +135,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                     extra={
                         "has_cookie": bool(csrf_cookie),
                         "has_header": bool(csrf_header),
-                        "client_ip": request.client.host
-                        if request.client
-                        else "unknown",
+                        "client_ip": client_address(request),
                     },
                 )
                 return JSONResponse(
@@ -134,9 +147,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                 logger.warning(
                     f"CSRF token mismatch for {request.method} {path}",
                     extra={
-                        "client_ip": request.client.host
-                        if request.client
-                        else "unknown",
+                        "client_ip": client_address(request),
                     },
                 )
                 return JSONResponse(

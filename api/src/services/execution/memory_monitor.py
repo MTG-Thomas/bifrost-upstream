@@ -1,13 +1,31 @@
 """
-The container's memory, read from its cgroup (see src.services.memory_requests).
+Memory accounting for local and remote execution supervisors.
 """
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_warned_no_cgroup = False
+@dataclass
+class _MemoryWarnings:
+    no_cgroup: bool = False
+
+
+_warnings = _MemoryWarnings()
+
+
+def memory_stop_growth_bytes(
+    sampled_growth_bytes: int | None,
+    *,
+    sole_workload: bool,
+    budget_growth_bytes: int | None,
+) -> int | None:
+    """Use the budget estimate only when the stopped workload owned it alone."""
+    if sole_workload and budget_growth_bytes is not None:
+        return max(sampled_growth_bytes or 0, budget_growth_bytes)
+    return sampled_growth_bytes
 
 
 def get_cgroup_memory() -> tuple[int, int]:
@@ -24,19 +42,17 @@ def get_cgroup_memory() -> tuple[int, int]:
         counters are unavailable or invalid. Max is -1 when ``memory.max`` is
         unset ("max") or unreadable; callers retain their host-memory policy.
     """
-    global _warned_no_cgroup
-
     cgroup_current = Path("/sys/fs/cgroup/memory.current")
     cgroup_stat = Path("/sys/fs/cgroup/memory.stat")
     cgroup_max = Path("/sys/fs/cgroup/memory.max")
 
     if not cgroup_current.exists() or not cgroup_stat.exists():
-        if not _warned_no_cgroup:
+        if not _warnings.no_cgroup:
             logger.warning(
                 "cgroup v2 memory files not found - executors size themselves "
                 "from the host's memory. This is expected on macOS local development."
             )
-            _warned_no_cgroup = True
+            _warnings.no_cgroup = True
         return (-1, -1)
 
     try:
@@ -69,12 +85,12 @@ def get_cgroup_memory() -> tuple[int, int]:
             with open(cgroup_max) as f:
                 max_raw = f.read().strip()
             if max_raw == "max":
-                if not _warned_no_cgroup:
+                if not _warnings.no_cgroup:
                     logger.warning(
                         "cgroup memory.max is 'max' (no limit) - executors size "
                         "themselves from the host's memory."
                     )
-                    _warned_no_cgroup = True
+                    _warnings.no_cgroup = True
             else:
                 limit = int(max_raw)
         except (OSError, ValueError) as e:

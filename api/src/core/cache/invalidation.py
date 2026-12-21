@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any
 
 from .keys import (
     CONFIG_GLOBAL_VERSION_KEY,
@@ -36,7 +36,6 @@ from .keys import (
     role_key,
     role_users_key,
     roles_hash_key,
-    user_forms_key,
 )
 from src.core.log_safety import log_safe
 
@@ -160,22 +159,9 @@ async def invalidate_form(org_id: str | None, form_id: str | None = None) -> Non
         if form_id:
             await r.delete(form_key(org_id, form_id))
 
-        # Invalidate user-specific form lists (use pattern delete)
-        # This is needed because form-role assignments affect which forms users can see
-        pattern = f"bifrost:{_get_scope(org_id)}:user_forms:*"
-        async for key in r.scan_iter(pattern):
-            await r.delete(key)
-
         logger.debug(f"Invalidated form cache: org={log_safe(org_id)}, form_id={log_safe(form_id)}")
     except Exception as e:
         logger.warning(f"Failed to invalidate form cache: {e}")
-
-
-def _get_scope(org_id: str | None) -> str:
-    """Get the scope prefix for a key."""
-    if org_id and org_id != "GLOBAL":
-        return f"org:{org_id}"
-    return "global"
 
 
 async def invalidate_form_assignment(org_id: str | None, form_id: str) -> None:
@@ -213,25 +199,11 @@ async def invalidate_role(org_id: str | None, role_id: str | None = None) -> Non
         logger.warning(f"Failed to invalidate role cache: {e}")
 
 
-async def invalidate_role_users(
-    org_id: str | None, role_id: str, user_ids: Iterable[str] | None = None
-) -> None:
-    """Invalidate role user assignments cache.
-
-    Pass ``user_ids`` to evict only the affected users' form-list caches. A
-    whole-keyspace ``SCAN`` here is unsafe: the caller still holds an open DB
-    transaction while Redis is walked, and PostgreSQL drops idle-in-transaction
-    connections (``idle_in_transaction_session_timeout``), which poisons the
-    audit SAVEPOINT and rolls the assignment back.
-    """
+async def invalidate_role_users(org_id: str | None, role_id: str) -> None:
+    """Invalidate role user assignments cache."""
     try:
         r = await get_shared_redis()
         await r.delete(role_users_key(org_id, role_id))
-        for user_id in user_ids or ():
-            key = str(user_id)
-            await r.delete(user_forms_key(org_id, key))
-            if org_id and org_id != "GLOBAL":
-                await r.delete(user_forms_key(None, key))
         logger.debug(f"Invalidated role users cache: org={log_safe(org_id)}, role_id={log_safe(role_id)}")
     except Exception as e:
         logger.warning(f"Failed to invalidate role users cache: {e}")
@@ -242,10 +214,6 @@ async def invalidate_role_forms(org_id: str | None, role_id: str) -> None:
     try:
         r = await get_shared_redis()
         await r.delete(role_forms_key(org_id, role_id))
-        # Also invalidate user_forms since role-form assignment affects form access
-        pattern = f"bifrost:{_get_scope(org_id)}:user_forms:*"
-        async for key in r.scan_iter(pattern):
-            await r.delete(key)
         logger.debug(f"Invalidated role forms cache: org={log_safe(org_id)}, role_id={log_safe(role_id)}")
     except Exception as e:
         logger.warning(f"Failed to invalidate role forms cache: {e}")

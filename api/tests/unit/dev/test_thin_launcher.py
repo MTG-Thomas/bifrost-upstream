@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.services.execution.template_process import _RecvQueue, _SendQueue
+from src.services.execution.template_process import _RecvQueue, _SendQueue, _send_child_result
 from src.worker.remote.launcher import (
     Child,
     Launcher,
@@ -324,6 +324,69 @@ async def test_memory_pressure_stops_only_the_largest_growing_child_at_the_dange
         "large", "MemoryLimitExceeded", "Runner memory pressure", grace=0,
     )
     assert small.terminal_reason is None
+    assert large.memory_stop_sole_workload is False
+
+
+async def _memory_stop_metrics(launcher, child: Child) -> dict:
+    child.result.fileno.return_value = 456
+    with patch.object(asyncio.get_running_loop(), "remove_reader"):
+        await launcher.finish(child, {"success": True, "status": "Success"})
+    event = json.loads(launcher.socket.send.await_args.args[0])
+    return event["payload"]["result"]["metrics"]
+
+
+@pytest.mark.asyncio
+async def test_memory_pressure_stop_of_a_shared_child_learns_its_sampled_growth():
+    launcher = _launcher(Mock(send=AsyncMock()))
+    launcher.dangerous_memory_ratio = .95
+    launcher.terminate = AsyncMock()
+    budget = 3_000 * 2**20
+    small = Child("small", "a", 1, Mock(), Mock(), 0, 0, current_growth=10)
+    stopped = Child("stopped", "b", 2, Mock(), Mock(), 0, 0, current_growth=20,
+                    growth_peak=40 * 2**20, memory_kill_growth_bytes=budget)
+    launcher.children = {"small": small, "stopped": stopped}
+    launcher.stop_largest_when_dangerous(95, 100)
+    await asyncio.gather(*launcher._tasks)
+
+    metrics = await _memory_stop_metrics(launcher, stopped)
+
+    assert metrics["peak_memory_growth_bytes"] == 40 * 2**20
+
+
+@pytest.mark.asyncio
+async def test_memory_pressure_stop_of_the_only_child_learns_the_full_budget():
+    launcher = _launcher(Mock(send=AsyncMock()))
+    launcher.dangerous_memory_ratio = .95
+    launcher.terminate = AsyncMock()
+    budget = 3_000 * 2**20
+    only = Child("only", "a", 1, Mock(), Mock(), 0, 0, current_growth=20,
+                 growth_peak=40 * 2**20, memory_kill_growth_bytes=budget)
+    launcher.children = {"only": only}
+    launcher.stop_largest_when_dangerous(95, 100)
+    await asyncio.gather(*launcher._tasks)
+
+    metrics = await _memory_stop_metrics(launcher, only)
+
+    assert only.memory_stop_sole_workload is True
+    assert metrics["peak_memory_growth_bytes"] == budget
+
+
+@pytest.mark.asyncio
+async def test_memory_terminate_beside_a_job_learns_sampled_growth():
+    launcher = _launcher(Mock(send=AsyncMock()))
+    child = Child("route", "a", 1, Mock(), Mock(), 0, 0,
+                  growth_peak=40 * 2**20, memory_kill_growth_bytes=3_000 * 2**20)
+    launcher.children = {"route": child}
+    launcher.jobs = {"job": Mock()}
+    child.result.fileno.return_value = 456
+    with (
+        patch.object(asyncio.get_running_loop(), "remove_reader"),
+        patch("src.worker.remote.launcher.os.kill"),
+    ):
+        await launcher.terminate("route", "MemoryLimitExceeded", "Runner memory pressure", grace=0)
+
+    event = json.loads(launcher.socket.send.await_args.args[0])
+    assert event["payload"]["result"]["metrics"]["peak_memory_growth_bytes"] == 40 * 2**20
 
 
 def test_inventory_describes_only_physical_routes_and_terminal_replay_state() -> None:
@@ -522,7 +585,7 @@ class _FakeTemplate:
         self.alive = False
         self.shutdowns += 1
 
-    def fork(self, worker_id="worker", persistent=False, *, sdk_socket_path=None):
+    def fork(self, worker_id="worker", *, sdk_socket_path=None):
         work_recv, work_send = multiprocessing.Pipe(duplex=False)
         result_recv, result_send = multiprocessing.Pipe(duplex=False)
         self.forks.append((worker_id, work_recv, result_send))
@@ -625,7 +688,7 @@ async def test_agent_task_forks_from_the_agent_template_and_reports_agent_exit(a
         "pid": os.getpid(), "memory_request_bytes": 32 * 1024 * 1024,
     }]
 
-    result_send.send({"ok": True})
+    assert _send_child_result(result_send, {"ok": True})
     await _until(lambda: launcher.pending_terminal)
 
     exit_event = _sent(socket)[-1]

@@ -8,12 +8,14 @@ import json
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import desc, func, literal_column, or_, select
 from sqlalchemy.orm import selectinload
 
+from shared.models import UtcQueryDatetime
 from shared.run_lineage import principal_lineage
 from src.core.auth import CurrentActiveUser
 from src.core.database import get_session_factory
@@ -47,14 +49,14 @@ from shared.sdk_agent_runs import (
     resolve_executable_agent,
     resolve_rerun_actor,
 )
-from src.models.enums import AgentAccessLevel
+from src.models.enums import ADDRESSED_TRIGGER, AgentAccessLevel
 from src.models.orm.agent_run_verdict_history import AgentRunVerdictHistory
 from src.models.orm.agent_runs import AgentRun
 from src.models.orm.agents import Agent
 from src.models.orm.ai_usage import AIUsage
 from src.models.orm.summary_backfill_job import SummaryBackfillJob
 from src.core.redis_client import get_redis_client
-from src.routers.agent_run_sdk import detail_router, enqueue_router
+from src.routers.agent_run_sdk import detail_router, enqueue_router, thread_router
 from src.services.agent_run_usage_summary import summarize_run_usage
 from src.services.agent_write_policy import caller_user_id
 from src.services.authorization.enforce import (
@@ -198,8 +200,14 @@ async def list_agent_runs(
     status_filter: str | None = Query(None, alias="status"),
     trigger_type: str | None = None,
     org_id: UUID | None = None,
-    start_date: datetime | None = None,
-    end_date: datetime | None = None,
+    start_date: Annotated[
+        UtcQueryDatetime | None,
+        Query(description="Earliest run time (inclusive, UTC if no offset is supplied)"),
+    ] = None,
+    end_date: Annotated[
+        UtcQueryDatetime | None,
+        Query(description="Latest run time (inclusive, UTC if no offset is supplied)"),
+    ] = None,
     q: str | None = Query(
         None,
         description="Full-text search across asked/did/error/caller/metadata",
@@ -565,6 +573,8 @@ async def rerun_agent_run(
             detail=f"Agent run {run_id} not found",
         )
     await _require_own_private_agent_run(db, caller, original)
+    if original.trigger_type == ADDRESSED_TRIGGER:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Addressed turns cannot be rerun from history")
 
     try:
         actor = await resolve_rerun_actor(db, user, original)
@@ -933,6 +943,7 @@ async def dry_run_agent_run(
 
 
 router.routes.extend(enqueue_router.routes)
+router.routes.extend(thread_router.routes)
 
 
 @router.post("/execute")

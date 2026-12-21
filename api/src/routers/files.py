@@ -11,7 +11,6 @@ Auth: named workspace permissions and scoped file policy management.
 import asyncio
 import base64
 import hashlib
-import json
 import logging
 from datetime import datetime, timezone
 from typing import Literal
@@ -67,10 +66,12 @@ from shared.file_access import (
     tiers_for_backend_mode as _tiers_for_backend_mode,
 )
 from src.services.operation_catalog import operation_route
+from src.services.watch_sessions import (
+    active_watch_sessions,
+    end_watch_session,
+    record_watch_session,
+)
 from src.services.authorization.enforce import Caller, load_caller, require_permission, require_operation, authorize_operation, org_target, GLOBAL, allows_permission, user_reach
-
-# Watch session TTL — must be > CLI heartbeat interval (WATCH_HEARTBEAT_SECONDS in bifrost.cli)
-WATCH_SESSION_TTL_SECONDS = 120
 
 logger = logging.getLogger(__name__)
 
@@ -1298,17 +1299,16 @@ async def manage_watch_session(
     from src.core.pubsub import publish_file_activity
 
     session_id = request.session_id or "unknown"
-    key = f"bifrost:watch:{user.user_id}:{request.prefix}"
     r = await get_shared_redis()
 
     if request.action in ("start", "heartbeat"):
-        await r.setex(key, WATCH_SESSION_TTL_SECONDS, json.dumps({
-            "user_id": str(user.user_id),
-            "user_name": user.name or user.email or "CLI",
-            "prefix": request.prefix,
-            "session_id": session_id,
-            "started_at": datetime.now(timezone.utc).isoformat(),
-        }))
+        await record_watch_session(
+            r,
+            user_id=str(user.user_id),
+            user_name=user.name or user.email or "CLI",
+            prefix=request.prefix,
+            session_id=session_id,
+        )
         if request.action == "start":
             await publish_file_activity(
                 user_id=str(user.user_id),
@@ -1318,7 +1318,7 @@ async def manage_watch_session(
                 session_id=session_id,
             )
     elif request.action == "stop":
-        await r.delete(key)
+        await end_watch_session(r, user_id=str(user.user_id), prefix=request.prefix)
         await publish_file_activity(
             user_id=str(user.user_id),
             user_name=user.name or user.email or "CLI",
@@ -1338,14 +1338,7 @@ async def list_active_watchers(
     await authorize_operation(db, user, "workspace.files.watchers", GLOBAL)
     from src.core.cache.redis_client import get_shared_redis
 
-    r = await get_shared_redis()
-    keys = [k async for k in r.scan_iter("bifrost:watch:*")]
-    watchers = []
-    for key in keys:
-        data = await r.get(key)
-        if data:
-            watchers.append(json.loads(data))
-    return {"watchers": watchers}
+    return {"watchers": await active_watch_sessions(await get_shared_redis())}
 
 
 # =============================================================================
@@ -1523,6 +1516,11 @@ async def put_file_content_editor(
         else:
             content = request.content.encode("utf-8")
 
+        if request.create_only and request.expected_etag:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Create-only and expected ETag cannot be combined",
+            )
         # Handle etag validation
         if request.expected_etag:
             try:
@@ -1541,14 +1539,21 @@ async def put_file_content_editor(
 
         # Write file with deactivation protection
         updated_by = user.email if user else "system"
-        write_result = await storage.write_file(
-            request.path,
-            content,
-            updated_by,
-            force_deactivation=request.force_deactivation,
-            replacements=request.replacements,
-            workflows_to_deactivate=request.workflows_to_deactivate,
-        )
+        try:
+            write_result = await storage.write_file(
+                request.path,
+                content,
+                updated_by,
+                force_deactivation=request.force_deactivation,
+                replacements=request.replacements,
+                workflows_to_deactivate=request.workflows_to_deactivate,
+                create_only=request.create_only,
+            )
+        except FileExistsError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"reason": "path_exists", "message": str(exc)},
+            ) from exc
 
         # Check for pending deactivations - return 409 if any
         if write_result.pending_deactivations:
@@ -1746,6 +1751,7 @@ async def delete_file_editor(
                     await asyncio.sleep(0.1)
         else:
             # Single file delete
+            await _lock_file_mutation(db, location="workspace", scope=None, path=target_path)
             await storage.delete_file(target_path)
 
         # File deletion also deactivates indexed entities. Commit those side
@@ -1787,8 +1793,13 @@ async def rename_file_editor(
     try:
         storage = FileStorageService(db)
 
+        for path in sorted({old_path, new_path}):
+            await _lock_file_mutation(db, location="workspace", scope=None, path=path)
+
         # Use move_file which preserves entity associations
         await storage.move_file(old_path, new_path)
+        await db.commit()
+        await storage.notify_workspace_move(old_path, new_path)
 
         is_folder = new_path.endswith("/")
         return FileMetadata(
@@ -1804,8 +1815,8 @@ async def rename_file_editor(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Not found: {old_path}")
-    except FileExistsError:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Already exists: {new_path}")
+    except FileExistsError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.post(

@@ -17,6 +17,7 @@ from sqlalchemy import select, delete
 from src.core.auth import CurrentActiveUser
 from src.core.db_deps import DbSession
 from src.models.contracts.role_assignments import (
+    RoleInclusionsResponse,
     RolePermissionsResponse,
     RolePermissionsUpdate,
 )
@@ -307,6 +308,60 @@ async def delete_role(
 
 
 # =============================================================================
+# Role Inclusions
+# =============================================================================
+
+
+@router.get(
+    "/{role_id}/inclusions",
+    response_model=RoleInclusionsResponse,
+    summary="Get Role Inclusions",
+    **operation_route("roles.inclusions.get"),
+)
+async def get_role_inclusions(role_id: UUID, user: CurrentActiveUser, db: DbSession) -> RoleInclusionsResponse:
+    from src.services.role_inclusions import RoleInclusionError, describe_role_inclusions
+
+    await authorize_operation(db, user, "roles.inclusions.get", GLOBAL)
+    try:
+        return await describe_role_inclusions(db, role_id)
+    except RoleInclusionError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+async def _change_role_inclusion(
+    db: DbSession, caller: Caller, role_id: UUID, included_role_id: UUID, *, include: bool,
+) -> None:
+    from src.services.role_inclusions import RoleInclusionError, change_role_inclusion
+
+    try:
+        await change_role_inclusion(db, caller, role_id=role_id, included_role_id=included_role_id, include=include)
+    except RoleInclusionError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.put(
+    "/{role_id}/inclusions/{included_role_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Include a Role",
+    **operation_route("roles.inclusions.add"),
+)
+async def include_role(role_id: UUID, included_role_id: UUID, user: CurrentActiveUser, db: DbSession) -> None:
+    caller = await authorize_operation(db, user, "roles.inclusions.add", GLOBAL)
+    await _change_role_inclusion(db, caller, role_id, included_role_id, include=True)
+
+
+@router.delete(
+    "/{role_id}/inclusions/{included_role_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a Role Inclusion",
+    **operation_route("roles.inclusions.remove"),
+)
+async def exclude_role(role_id: UUID, included_role_id: UUID, user: CurrentActiveUser, db: DbSession) -> None:
+    caller = await authorize_operation(db, user, "roles.inclusions.remove", GLOBAL)
+    await _change_role_inclusion(db, caller, role_id, included_role_id, include=False)
+
+
+# =============================================================================
 # Role-User Assignments
 # =============================================================================
 
@@ -361,10 +416,11 @@ async def assign_users_to_role(
     from shared.sdk_roles import (
         RoleServiceError,
         assign_users_to_role as assign_users_to_role_service,
+        invalidate_role_membership_caches,
     )
 
     try:
-        await assign_users_to_role_service(
+        assigned = await assign_users_to_role_service(
             db,
             await load_caller(db, user),
             role_id=role_id,
@@ -372,6 +428,9 @@ async def assign_users_to_role(
         )
     except RoleServiceError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail) from None
+
+    await db.commit()
+    await invalidate_role_membership_caches(role_id, assigned)
 
 
 @router.delete(
@@ -387,7 +446,11 @@ async def remove_user_from_role(
     db: DbSession,
 ) -> None:
     """Remove a user from a role."""
-    from shared.sdk_roles import RoleServiceError, remove_users_from_role
+    from shared.sdk_roles import (
+        RoleServiceError,
+        invalidate_role_membership_caches,
+        remove_users_from_role,
+    )
 
     operation = "roles.users.remove"
     caller = await load_caller(db, user)
@@ -424,6 +487,8 @@ async def remove_user_from_role(
         resource_id=role_id,
         details={"user_id": str(user_uuid)},
     )
+    await db.commit()
+    await invalidate_role_membership_caches(role_id, removed)
 
 
 # =============================================================================
@@ -679,7 +744,11 @@ async def bulk_unassign_users(
     db: DbSession,
 ) -> None:
     """Remove multiple users from a role in one statement."""
-    from shared.sdk_roles import RoleServiceError, remove_users_from_role
+    from shared.sdk_roles import (
+        RoleServiceError,
+        invalidate_role_membership_caches,
+        remove_users_from_role,
+    )
 
     caller = await load_caller(db, user)
     operation_reach(caller, "roles.users.bulk_remove")
@@ -694,7 +763,7 @@ async def bulk_unassign_users(
         return
 
     try:
-        await remove_users_from_role(
+        removed = await remove_users_from_role(
             db, caller, role_id=role_id, user_ids=uuids, operation="roles.users.bulk_remove"
         )
     except RoleServiceError as e:
@@ -708,6 +777,9 @@ async def bulk_unassign_users(
         resource_id=role_id,
         details={"user_ids": [str(u) for u in uuids]},
     )
+    await db.commit()
+    if removed:
+        await invalidate_role_membership_caches(role_id, removed)
 
 
 @router.delete(
@@ -1038,8 +1110,8 @@ async def bulk_unassign_workflows(
     response_model=RolePermissionsResponse,
     summary="Get a role's permissions",
     description=(
-        "Every permission the role holds, marked editable (identity permissions on "
-        "custom roles) and privileged, plus the identity permissions an editor offers."
+        "The role's direct and inherited permissions, plus every grant the editor offers. "
+        "Permissions include editability and privilege indicators."
     ),
 )
 async def get_role_permissions(
@@ -1061,9 +1133,8 @@ async def get_role_permissions(
     response_model=RolePermissionsResponse,
     summary="Set a role's editable permissions",
     description=(
-        "Replace the role's identity permissions (users, userlifecycle, organizations, "
-        "roleassignments, roles) and optionally its everyday runtime permissions; "
-        "other permissions are kept. Builtin roles can't be changed."
+        "Replace all editable grants, or replace the legacy identity and optional runtime subset. "
+        "Grants outside the requested subset are retained."
     ),
 )
 async def set_role_permissions(
@@ -1078,7 +1149,7 @@ async def set_role_permissions(
     try:
         return await replace_identity_permissions(
             db, caller=caller, role_id=role_id, permissions=request.permissions,
-            runtime_permissions=request.runtime_permissions,
+            runtime_permissions=request.runtime_permissions, grants=request.grants,
         )
     except RolePermissionError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail) from None

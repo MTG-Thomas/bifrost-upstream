@@ -26,6 +26,14 @@ OAuthStatus = Literal["not_connected", "waiting_callback", "testing", "connected
 # ==================== OAUTH CONNECTION MODELS ====================
 
 
+class OAuthAssertionSourcePublic(BaseModel):
+    id: str
+    name: str
+    client_id: str
+    token_endpoint: str
+    scope: str
+
+
 class CreateOAuthConnectionRequest(BaseModel):
     """
     Request model for creating a new OAuth connection
@@ -44,6 +52,7 @@ class CreateOAuthConnectionRequest(BaseModel):
         ...,
         description="OAuth 2.0 flow type"
     )
+    token_endpoint_auth_method: Literal["none", "client_secret_basic", "client_secret_post"] | None = None
     client_id: str = Field(
         default="",
         description="OAuth client ID (not sensitive)"
@@ -85,6 +94,8 @@ class CreateOAuthConnectionRequest(BaseModel):
         description="Optional runtime identity tenant ID (not secret)",
     )
 
+    assertion_source_id: str | None = Field(default=None, min_length=1, max_length=100)
+
     @model_validator(mode='before')
     @classmethod
     def convert_empty_strings(cls, data):
@@ -99,6 +110,10 @@ class CreateOAuthConnectionRequest(BaseModel):
     @model_validator(mode='after')
     def validate_flow_requirements(self) -> 'CreateOAuthConnectionRequest':
         """Validate field requirements based on OAuth flow type"""
+        if self.assertion_source_id is not None:
+            if self.oauth_flow_type != "client_credentials" or self.client_secret:
+                raise ValueError("A Workload JWT source requires Client Credentials without a client secret")
+            return self
         if self.oauth_flow_type != "workload_identity":
             if not self.client_id:
                 raise ValueError("client_id is required for OAuth flows")
@@ -132,6 +147,7 @@ class UpdateOAuthConnectionRequest(BaseModel):
     """
     name: str | None = Field(default=None, max_length=255, description="Display name")
     oauth_flow_type: OAuthFlowType | None = Field(default=None, description="OAuth 2.0 flow type")
+    token_endpoint_auth_method: Literal["none", "client_secret_basic", "client_secret_post"] | None = None
     client_id: str | None = Field(default=None)
     client_secret: str | None = Field(default=None, min_length=1)
     authorization_url: str | None = Field(default=None, pattern=r"^https://")
@@ -147,6 +163,8 @@ class UpdateOAuthConnectionRequest(BaseModel):
         description="OAuth audience parameter"
     )
     tenant_id: str | None = Field(default=None, max_length=255)
+
+    assertion_source_id: str | None = Field(default=None, min_length=1, max_length=100)
 
     @field_validator('scopes', mode='before')
     @classmethod
@@ -207,6 +225,7 @@ class OAuthConnectionDetail(BaseModel):
     provider: str | None = Field(default=None, description="Provider identifier")
     description: str | None = None
     oauth_flow_type: OAuthFlowType
+    token_endpoint_auth_method: Literal["none", "client_secret_basic", "client_secret_post"] | None = None
     client_id: str = Field(
         ...,
         description="OAuth client ID (safe to expose)"
@@ -225,6 +244,8 @@ class OAuthConnectionDetail(BaseModel):
         default=None,
         description="Optional runtime identity tenant ID (not secret)",
     )
+
+    assertion_source_id: str | None = None
 
     # Status information
     status: OAuthStatus

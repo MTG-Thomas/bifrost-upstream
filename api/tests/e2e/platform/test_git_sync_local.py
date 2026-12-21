@@ -17,7 +17,7 @@ Fixtures:
 
 from pathlib import Path
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -251,10 +251,15 @@ async def sync_service(db_session: AsyncSession, bare_repo, tmp_path, monkeypatc
         """Simulates Redis lock -- just yields the persistent dir directly."""
         yield persistent_dir
 
+    @asynccontextmanager
+    async def local_connection_checkout():
+        async with local_checkout() as work_dir:
+            yield work_dir, "local-test-baseline"
+
     sync_up_calls: list[Path] = []
 
     # Also make sync_up a no-op for lock()-based operations that call sync_up explicitly
-    async def noop_sync_up(source):
+    async def noop_sync_up(source, *, publication_id=None):
         sync_up_calls.append(source)
 
     checkpoints_dir = tmp_path / "workspace_checkpoints"
@@ -275,6 +280,7 @@ async def sync_service(db_session: AsyncSession, bare_repo, tmp_path, monkeypatc
 
     service.repo_manager.checkout = local_checkout  # type: ignore[assignment]
     service.repo_manager.checkout_readonly = local_checkout_readonly  # type: ignore[assignment]
+    service.repo_manager.connection_checkout = local_connection_checkout  # type: ignore[assignment]
     service.repo_manager.lock = local_lock  # type: ignore[assignment]
     # These tests simulate storage locally; durable cross-executor publication
     # is covered against real S3 by test_git_workspace_handoff.py.
@@ -283,6 +289,8 @@ async def sync_service(db_session: AsyncSession, bare_repo, tmp_path, monkeypatc
     service.repo_manager.checkpoint_workspace = checkpoint_workspace  # type: ignore[assignment]
     service.repo_manager.restore_workspace_checkpoint = restore_workspace_checkpoint  # type: ignore[assignment]
     service.repo_manager.delete_workspace_checkpoint = delete_workspace_checkpoint  # type: ignore[assignment]
+    service.repo_manager.delete_publication = delete_workspace_checkpoint  # type: ignore[assignment]
+    service.repo_manager.verify_publication = AsyncMock()  # type: ignore[assignment]
     # The simulated storage is the persistent dir itself, so it is never stale.
     service.repo_manager.ensure_storage_unchanged = AsyncMock()  # type: ignore[assignment]
     # Commits regenerate metadata too: use the same partial-workspace boundary
@@ -2216,6 +2224,79 @@ class TestSplitManifestFormat:
         assert cfg.required is True
         assert cfg.position == 7
 
+    @pytest.mark.parametrize(
+        ("import_path", "source", "target"),
+        [
+            ("git-sync", None, None),
+            ("workspace-reimport", None, None),
+            ("workspace-reimport", None, "org1"),
+            ("workspace-reimport", "org1", "org2"),
+        ],
+        ids=["git-sync", "workspace-reimport", "global-to-org", "org-to-org"],
+    )
+    async def test_config_manifest_import_refreshes_workflow_read(
+        self, db_session: AsyncSession, sync_service, working_clone, org1, org2,
+        import_path, source, target,
+    ):
+        from src.core.cache import invalidate_all_config, upsert_config
+        from src.models.contracts.config import SetConfigRequest
+        from src.models.enums import ConfigType
+        from src.models.orm.config import Config
+        from src.repositories.config import ConfigRepository
+
+        orgs = {None: None, "org1": UUID(org1["id"]), "org2": UUID(org2["id"])}
+        source_org, target_org = orgs[source], orgs[target]
+        key = f"git_sync_test_config_{uuid4().hex}"
+        source_repo = ConfigRepository(db_session, org_id=source_org)
+        target_repo = ConfigRepository(db_session, org_id=target_org)
+        written = await source_repo.set_config(
+            SetConfigRequest(key=key, value="before", type=ConfigType.STRING),
+            updated_by="git-sync-test",
+        )
+        config_id = written.response.id
+        assert config_id is not None
+        await db_session.commit()
+        source_scope = str(source_org) if source_org is not None else None
+        await upsert_config(source_scope, key, written.stored_value, "string")
+        try:
+            # Warm both scopes so a stale entry would survive a missed invalidation.
+            assert await source_repo.get_for_sdk(key) == {"value": "before", "type": "string"}
+            expected_target_before = (
+                None if source_org is not None and target_org != source_org
+                else {"value": "before", "type": "string"}
+            )
+            assert await target_repo.get_for_sdk(key) == expected_target_before
+            content = yaml.safe_dump({"configs": {key: {
+                "id": str(config_id), "key": key, "config_type": "string", "value": "after",
+                "organization_id": str(target_org) if target_org is not None else None,
+            }}})
+            path = ".bifrost/configs.yaml"
+            if import_path == "workspace-reimport":
+                write_entity_to_repo(sync_service._persistent_dir, "README.md", "Workspace fixture")
+                write_entity_to_repo(sync_service._persistent_dir, path, content)
+                await sync_service.reimport_from_repo()
+            else:
+                write_entity_to_repo(Path(working_clone.working_dir), path, content)
+                working_clone.index.add([path])
+                working_clone.index.commit("Update config value")
+                working_clone.remotes.origin.push()
+                result = await sync_service.desktop_sync(confirm_deletes=True)
+                assert result.success, result.error
+
+            db_session.expire_all()
+            committed = await db_session.get(Config, config_id)
+            assert committed is not None
+            assert committed.value == "after"
+            assert committed.organization_id == target_org
+            assert await target_repo.get_for_sdk(key) == {"value": "after", "type": "string"}
+            if target_org != source_org:
+                assert await source_repo.get_for_sdk(key) is None
+        finally:
+            await db_session.execute(delete(Config).where(Config.id == config_id))
+            await db_session.commit()
+            for scope in {source_org, target_org}:
+                await invalidate_all_config(str(scope) if scope is not None else None)
+
     async def test_pull_removes_stale_subscription_before_its_workflow(
         self,
         db_session: AsyncSession,
@@ -3109,8 +3190,10 @@ class TestSplitManifestFormat:
             "integrations": {
                 "MappingTestInteg": {
                     "id": integ_id,
+                    "connection_fields": [{"key": "tenant", "label": "Tenant", "managed": True}],
                     "mappings": [
-                        {"organization_id": org_id, "entity_id": "tenant-1"},
+                        {"organization_id": org_id, "entity_id": "tenant-1",
+                         "connection_field_overrides": {"tenant": "value-1"}},
                     ],
                 },
             },
@@ -3132,9 +3215,12 @@ class TestSplitManifestFormat:
         mapping = mapping_result.scalar_one()
         original_mapping_id = mapping.id
 
-        # Second pull: same manifest
-        (work_dir / ".bifrost" / "trigger.txt").write_text("trigger re-sync")
-        working_clone.index.add([".bifrost/trigger.txt"])
+        assert mapping.connection_field_overrides == {"tenant": "value-1"}
+
+        # Update the local override while preserving the existing mapping.
+        manifest_path = bifrost_dir / "integrations.yaml"
+        manifest_path.write_text(manifest_path.read_text().replace("value-1", "value-2"))
+        working_clone.index.add([".bifrost/integrations.yaml"])
         working_clone.index.commit("trigger re-sync")
         working_clone.remotes.origin.push()
 
@@ -3149,6 +3235,7 @@ class TestSplitManifestFormat:
             )
         )
         mapping2 = mapping_result2.scalar_one()
+        assert mapping2.connection_field_overrides == {"tenant": "value-2"}
         assert mapping2.entity_id == "tenant-1"
         assert mapping2.id == original_mapping_id, "Mapping was recreated instead of upserted"
 
@@ -6287,7 +6374,7 @@ class TestSyncPublicationOrdering:
             plan = await sync_service.prepare_desktop_sync(work_dir, repo)
             original_sync_up = sync_service.repo_manager.sync_up
 
-            async def fail_sync_up(_source):
+            async def fail_sync_up(_source, *, publication_id=None):
                 raise RuntimeError("storage unavailable")
 
             monkeypatch.setattr(sync_service.repo_manager, "sync_up", fail_sync_up)
@@ -7222,3 +7309,42 @@ class TestPolicyRuleRoundTrip:
         table = await db_session.get(Table, UUIDType(table_id))
         assert table is not None
         assert table.name == "work_orders"
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_private_mcp_catalog_round_trip_does_not_share_or_replace_credentials(db_session):
+    from bifrost.manifest import ManifestMCPConnection
+    from src.models.orm.external_mcp import MCPConnection, MCPServer
+    from src.services.manifest_generator import serialize_mcp_connection
+    from src.services.manifest_import import ManifestResolver
+
+    server = MCPServer(name=f"private-{uuid4()}", server_url="https://example.com/mcp", allow_personal_connections=True)
+    db_session.add(server)
+    await db_session.flush()
+    resolver = ManifestResolver(db_session)
+    cid, sid = str(uuid4()), str(server.id)
+    entry = ManifestMCPConnection(
+        organization_id=None, client_id="registered", token_endpoint_auth_method="client_secret_basic",
+        use_personal_connections=True,
+    )
+    try:
+        await resolver._resolve_mcp_connection(cid, entry, {sid}, server_id=sid)
+        connection = await db_session.get(MCPConnection, UUID(cid))
+        assert connection.organization_id is None
+        assert connection.token_endpoint_auth_method == "client_secret_basic"
+        connection.encrypted_client_secret = "local-only"
+        await db_session.flush()
+        snapshot = serialize_mcp_connection(connection)
+        assert "local-only" not in snapshot.model_dump_json()
+        assert snapshot == entry
+        moved = snapshot.model_copy(update={"organization_id": str(uuid4())})
+        with pytest.raises(ValueError, match="Cannot move"):
+            await resolver._resolve_mcp_connection(cid, moved, {sid}, server_id=sid)
+        await resolver._resolve_mcp_connection(cid, snapshot, {sid}, server_id=sid)
+        await db_session.refresh(connection)
+        assert connection.encrypted_client_secret == "local-only"
+        assert connection.organization_id is None and connection.use_personal_connections
+    finally:
+        await db_session.execute(delete(MCPServer).where(MCPServer.id == server.id))
+        await db_session.flush()
