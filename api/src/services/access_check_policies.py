@@ -8,6 +8,7 @@ the historical "Test Again Now" reader.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared import access_checks
 from shared.builtin_roles import PLATFORM_ADMIN_ROLE_ID
 from shared.claims.registry import referenced_claim_names
+from shared.role_membership import RoleMemberships, effective_role_memberships
 from shared.role_cache import get_user_roles
 from src.core.principal import UserPrincipal
 from src.models.contracts.policies import FilePolicies, TablePolicies
@@ -98,6 +100,57 @@ async def enforced_policy_principal(
     if enforced is None:
         raise LookupError("the runtime's run user no longer exists")
     return enforced
+
+
+async def project_policy_principal(
+    db: AsyncSession,
+    principal: UserPrincipal,
+    organization_id: UUID | None,
+    *,
+    memberships: RoleMemberships | None = None,
+) -> UserPrincipal:
+    """Project durable policy-role facts for one resource target.
+
+    Direct and included role identities are independent of the target. The copy
+    retains runtime policy authority (including Full workflow authority) without mutating the caller's
+    transport principal.
+    """
+    if memberships is None:
+        role_ids, role_names = await effective_role_memberships(
+            db, principal.user_id
+        )
+    else:
+        roles = memberships.identities
+        ordered = sorted(roles.items(), key=lambda role: (role[1], role[0]))
+        role_ids = [role_id for role_id, _ in ordered]
+        role_names = [name for _, name in ordered]
+    projected = copy.copy(principal)
+    projected.role_ids = role_ids
+    projected.role_names = role_names
+    projected.roles = list(role_names)
+    # Claims can be target- and Solution-scoped. Never retain a cached value
+    # from the transport principal or another policy target.
+    projected.claims = {}  # type: ignore[attr-defined]
+    return projected
+
+
+async def policy_principal_at_target(
+    db: AsyncSession,
+    principal: UserPrincipal,
+    organization_id: UUID | None,
+) -> UserPrincipal:
+    """Project the table caller, retaining verified workflow origin across run-as."""
+    projected = await project_policy_principal(
+        db,
+        await enforced_policy_principal(db, principal),
+        organization_id,
+    )
+    runtime = principal.runtime_authority
+    # Inline executions have no registered workflow. Services and agents can
+    # carry a workflow ID for permissions without being workflow executions.
+    if runtime is not None and runtime.kind == "workflow_execution" and runtime.workflow_id is not None:
+        projected.policy_authorities = projected.policy_authorities | {"workflow"}
+    return projected
 
 
 async def load_policy_user_principal(

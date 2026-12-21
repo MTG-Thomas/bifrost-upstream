@@ -13,10 +13,11 @@ Events are always processed asynchronously and return 202 immediately.
 """
 
 import base64
+import json
 import logging
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -24,6 +25,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from shared.event_filters import EventFilterDecision, evaluate_event_filter
+from shared.jsonb_text import UnstorableJsonText, validate_jsonb_text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -440,6 +442,9 @@ class EventProcessor:
         organization_id: UUID | None = None,
         solution_id: UUID | None = None,
         triggered_by: str | None = None,
+        target_workflow_id: UUID | None = None,
+        require_source: bool = False,
+        dispatch_to_subscribers: bool = True,
     ) -> tuple[UUID, int]:
         """Emit a topic event. Returns (event_id, subscribers_notified).
 
@@ -448,15 +453,113 @@ class EventProcessor:
         active subscriptions, and marks them PENDING for queue_event_deliveries.
         """
         validate_topic(topic)
+        validate_jsonb_text(data, subject="Topic event payload")
 
         source = await self._source_repo.get_by_topic(topic, solution_id=solution_id)
         if source is None:
+            if require_source:
+                raise ValueError(f"No active topic source for {topic}")
             logger.info(
                 f"No active topic source for '{log_safe(topic)}'; emit is a no-op",
                 extra={"topic": log_safe(topic), "triggered_by": triggered_by},
             )
             return uuid.uuid4(), 0
 
+        subscriptions = (
+            await self._subscription_repo.get_active_for_event(source_id=source.id, event_type=topic)
+            if dispatch_to_subscribers else ()
+        )
+
+        if target_workflow_id is not None:
+            subscriptions = [
+                subscription for subscription in subscriptions
+                if subscription.target_type == "workflow" and subscription.workflow_id == target_workflow_id
+            ]
+
+        return await self._record_topic_event(
+            source, topic, data, organization_id, triggered_by, subscriptions
+        )
+
+    async def emit_platform_topic(
+        self,
+        *,
+        topic: str,
+        data: dict,
+        organization_id: UUID | None,
+        triggered_by: str | None,
+    ) -> list[tuple[UUID, int]]:
+        """Deliver a platform broadcast through the workspace and eligible installs."""
+        validate_topic(topic)
+        validate_jsonb_text(data, subject="Topic event payload")
+        workspace = await self._source_repo.get_by_topic(topic)
+        workspace_subscriptions = (
+            await self._subscription_repo.get_active_for_event(workspace.id, topic)
+            if workspace is not None else ()
+        )
+        results: list[tuple[UUID, int]] = []
+        if workspace is not None:
+            results.append(await self._record_topic_event(
+                workspace, topic, data, organization_id, triggered_by, workspace_subscriptions
+            ))
+
+        equivalent_scope_subscriptions = (
+            workspace_subscriptions
+            if workspace is not None and (
+                organization_id is not None or workspace.organization_id is None
+            )
+            else ()
+        )
+        for source in await self._source_repo.get_solution_platform_topic_sources(
+            topic, organization_id=organization_id
+        ):
+            subscriptions = await self._subscription_repo.get_active_for_event(source.id, topic)
+            eligible = [
+                sub for sub in subscriptions
+                if sub.platform_topic_authorized
+                and sub.solution_id == source.solution_id
+                and self._platform_topic_target_matches_scope(sub, organization_id)
+                and not any(
+                    self._equivalent_topic_subscriptions(sub, manual)
+                    for manual in equivalent_scope_subscriptions
+                )
+            ]
+            if eligible:
+                results.append(await self._record_topic_event(
+                    source, topic, data, organization_id, triggered_by, eligible
+                ))
+        return results
+
+    @staticmethod
+    def _platform_topic_target_matches_scope(
+        subscription: EventSubscription, organization_id: UUID | None
+    ) -> bool:
+        target = subscription.agent if subscription.target_type == "agent" else subscription.workflow
+        return target is not None and target.organization_id == organization_id
+
+    @staticmethod
+    def _equivalent_topic_subscriptions(
+        managed: EventSubscription, manual: EventSubscription
+    ) -> bool:
+        # Both subscriptions have already passed scope and event-type selection.
+        return (
+            manual.solution_id is None
+            and managed.target_type == manual.target_type
+            and managed.workflow_id == manual.workflow_id
+            and managed.agent_id == manual.agent_id
+            and managed.filter_expression == manual.filter_expression
+            and json.dumps(managed.input_mapping or {}, sort_keys=True)
+            == json.dumps(manual.input_mapping or {}, sort_keys=True)
+        )
+
+    async def _record_topic_event(
+        self,
+        source: EventSource,
+        topic: str,
+        data: dict,
+        organization_id: UUID | None,
+        triggered_by: str | None,
+        subscriptions: Sequence[EventSubscription],
+    ) -> tuple[UUID, int]:
         stamped_org = organization_id if organization_id is not None else source.organization_id
 
         event = Event(
@@ -480,11 +583,6 @@ class EventProcessor:
                 "topic": log_safe(topic),
                 "triggered_by": triggered_by,
             },
-        )
-
-        subscriptions = await self._subscription_repo.get_active_for_event(
-            source_id=source.id,
-            event_type=topic,
         )
 
         if not subscriptions:
@@ -550,6 +648,11 @@ class EventProcessor:
         Creates event record, finds subscriptions, creates deliveries,
         and queues workflow executions.
         """
+        try:
+            validate_jsonb_text(deliver.data, subject="Webhook payload")
+        except UnstorableJsonText as exc:
+            return Rejected(message=str(exc), status_code=422)
+
         # Create event record
         if deliver.delivery_id is not None:
             from shared.webhook_delivery_identity import accept_identified_webhook
@@ -1050,44 +1153,7 @@ async def update_delivery_from_execution(
         if not delivery:
             return None
 
-        # Update the parent event status
-        await delivery_repo.update_event_status(delivery.event_id)
-
-        logger.info(
-            "Updated event delivery status",
-            extra={
-                "delivery_id": str(delivery.id),
-                "execution_id": execution_id,
-                "status": delivery_status.value,
-            },
-        )
-
-        if delivery_status == EventDeliveryStatus.FAILED:
-            event_obj = delivery.event or await EventRepository(db).get_by_id(delivery.event_id)
-            subscription = delivery.subscription
-            target_type = getattr(subscription, "target_type", "workflow") or "workflow"
-            target_id = (
-                getattr(subscription, "agent_id", None)
-                if target_type == "agent"
-                else delivery.workflow_id
-            )
-            from src.services.events.builtins import emit_event_delivery_retry_exhausted
-
-            await emit_event_delivery_retry_exhausted(
-                event_id=delivery.event_id,
-                event_type=event_obj.event_type if event_obj else None,
-                source_id=event_obj.event_source_id if event_obj else None,
-                organization_id=event_obj.organization_id if event_obj else None,
-                delivery_id=delivery.id,
-                target_type=target_type,
-                target_id=target_id,
-                attempt=delivery.attempt_count,
-                max_attempts=delivery.attempt_count,
-                error_type="DeliveryError",
-                error_message=error_message or "Delivery failed after all retry attempts.",
-            )
-
-        return delivery
+        return await finalize_event_delivery(db, delivery)
 
     if session is not None:
         # Use provided session (caller manages commit)
@@ -1100,15 +1166,59 @@ async def update_delivery_from_execution(
         async with session_factory() as db:
             delivery = await _do_update(db)
             await db.commit()
-            try:
-                await broadcast_delivery_update_after_commit(db, delivery)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to broadcast committed event delivery for %s: %s",
-                    execution_id,
-                    exc,
-                )
+            await notify_event_delivery_after_commit(db, delivery)
             return delivery
+
+
+async def finalize_event_delivery(
+    db: AsyncSession,
+    delivery: EventDelivery,
+) -> EventDelivery:
+    """Finish database bookkeeping shared by every terminal delivery path."""
+    await EventDeliveryRepository(db).update_event_status(delivery.event_id)
+    logger.info(
+        "Updated event delivery status",
+        extra={"delivery_id": str(delivery.id), "status": delivery.status.value},
+    )
+    return delivery
+
+
+async def notify_event_delivery_after_commit(
+    db: AsyncSession,
+    delivery: EventDelivery | None,
+) -> None:
+    """Publish terminal delivery signals only after their state is committed."""
+    if delivery is None:
+        return
+    try:
+        await broadcast_delivery_update_after_commit(db, delivery)
+    except Exception as exc:
+        logger.warning("Failed to broadcast committed event delivery for %s: %s", delivery.id, exc)
+
+    if delivery.status != EventDeliveryStatus.FAILED:
+        return
+    event_obj = delivery.event or await EventRepository(db).get_by_id(delivery.event_id)
+    subscription = delivery.subscription
+    target_type = getattr(subscription, "target_type", "workflow") or "workflow"
+    target_id = getattr(subscription, "agent_id", None) if target_type == "agent" else delivery.workflow_id
+    from src.services.events.builtins import emit_event_delivery_retry_exhausted
+
+    # The retained external topic denotes a terminal failed attempt. Manual
+    # retries may make a later attempt terminal too; no automatic retry budget
+    # exists. The emitter guards against this built-in topic feeding itself.
+    await emit_event_delivery_retry_exhausted(
+        event_id=delivery.event_id,
+        event_type=event_obj.event_type if event_obj else None,
+        source_id=event_obj.event_source_id if event_obj else None,
+        organization_id=event_obj.organization_id if event_obj else None,
+        delivery_id=delivery.id,
+        target_type=target_type,
+        target_id=target_id,
+        attempt=delivery.attempt_count,
+        max_attempts=delivery.attempt_count,
+        error_type="DeliveryError",
+        error_message=delivery.error_message or "Delivery failed.",
+    )
 
 
 async def broadcast_delivery_update_after_commit(

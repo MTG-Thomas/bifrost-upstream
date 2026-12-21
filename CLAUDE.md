@@ -2,6 +2,8 @@
 
 MSP automation platform built with FastAPI and React.
 
+Keep the shared instructions in `AGENTS.md` and `CLAUDE.md` byte-identical. Update both files together when changing shared guidance. The `Codex repo-local skills` section belongs in `AGENTS.md`.
+
 ## Contribution Eligibility
 
 Before creating or proposing an issue, PR, or public reply, read CONTRIBUTING.md's Contribution Scope and, for security or hardening, SECURITY.md. Record the eligible basis and concrete evidence: actual use, an explicit maintainer request, or a verified security finding. Keep unsolicited non-security audit discoveries private even if reproducible or accompanied by a patch. Obtain deliberate human review before publication. Existing scoped instructions and grants still govern authorized work; eligibility is not implementation or merge authority.
@@ -228,7 +230,11 @@ Entity mutations have three parallel surfaces: **CLI** (`bifrost <entity> ...`),
 
 ## Product Updates
 
-Read [`docs/product-updates-authoring.md`](docs/product-updates-authoring.md) before classifying a PR, drafting an announcement, or preparing a release. Classify first. Routine bug fixes, hardening, and maintenance use `omit` with a reason, including fixes users can observe. Ask for exact-text approval only for eligible announcements. Record the disposition for every PR in `product-updates/dispositions/pr-<number>.json`.
+Default to `omit` for bug fixes, hardening, and maintenance, including fixes
+that improve errors or restore expected behavior in production. Record the
+reason in `product-updates/dispositions/pr-<number>.json` and continue without
+drafting copy or asking for approval. Use the [authoring guide in the PR worktree](docs/product-updates-authoring.md)
+for meaningful new user-facing features, breaking changes, and required security notices.
 
 ## Project Structure
 

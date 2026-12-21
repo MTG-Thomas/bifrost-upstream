@@ -14,7 +14,7 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, or_, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import defer, joinedload, selectinload
+from sqlalchemy.orm import defer, joinedload, raiseload, selectinload
 
 from src.core.log_safety import log_safe
 from src.core.security import SECRET_PLACEHOLDER, decrypt_secret
@@ -258,7 +258,9 @@ class IntegrationsRepository(BaseRepository[Integration]):
         )
         return result.unique().scalar_one_or_none()
 
-    async def get_integration_by_name(self, name: str) -> Integration | None:
+    async def get_integration_by_name(
+        self, name: str, *, load_mappings: bool = True
+    ) -> Integration | None:
         """Get a public definition name's default connection (the root row)."""
         result = await self.session.execute(
             select(Integration)
@@ -269,7 +271,7 @@ class IntegrationsRepository(BaseRepository[Integration]):
             )
             .options(
                 joinedload(Integration.oauth_provider),
-                selectinload(Integration.mappings),
+                selectinload(Integration.mappings) if load_mappings else raiseload(Integration.mappings),
                 selectinload(Integration.config_schema),
             )
         )
@@ -303,7 +305,7 @@ class IntegrationsRepository(BaseRepository[Integration]):
         return result.unique().scalar_one_or_none()
 
     async def get_instance_by_key(
-        self, definition: Integration, key: str
+        self, definition: Integration, key: str, *, load_mappings: bool = True
     ) -> Integration | None:
         """Resolve the default/root or a named instance by its stable key."""
         if key == "default":
@@ -315,7 +317,10 @@ class IntegrationsRepository(BaseRepository[Integration]):
                 Integration.instance_key == key,
                 Integration.is_deleted.is_(False),
             )
-            .options(joinedload(Integration.oauth_provider), selectinload(Integration.mappings))
+            .options(
+                joinedload(Integration.oauth_provider),
+                selectinload(Integration.mappings) if load_mappings else raiseload(Integration.mappings),
+            )
         )
         return result.unique().scalar_one_or_none()
 
@@ -384,6 +389,8 @@ class IntegrationsRepository(BaseRepository[Integration]):
     async def create_integration(self, request: IntegrationCreate) -> Integration:
         """Create a new integration with normalized config schema."""
         integration = Integration(
+            connection_fields=[field.model_dump() for field in request.connection_fields],
+            allow_personal_connections=request.allow_personal_connections,
             name=request.name,
             instance_key="default",
             instance_name=request.name,
@@ -446,6 +453,10 @@ class IntegrationsRepository(BaseRepository[Integration]):
             )
         if request.entity_id is not None:
             integration.entity_id = request.entity_id
+        if "connection_fields" in request.model_fields_set:
+            integration.connection_fields = [field.model_dump() for field in request.connection_fields]
+        if "allow_personal_connections" in request.model_fields_set:
+            integration.allow_personal_connections = request.allow_personal_connections
         if request.entity_id_name is not None:
             integration.entity_id_name = request.entity_id_name
         if "default_entity_id" in request.model_fields_set:
@@ -622,6 +633,7 @@ class IntegrationsRepository(BaseRepository[Integration]):
     ) -> IntegrationMapping:
         """Create a mapping and save its config through :meth:`save_config`."""
         mapping = IntegrationMapping(
+            connection_field_overrides=request.connection_field_overrides,
             integration_id=integration_id,
             organization_id=request.organization_id,
             entity_id=request.entity_id,
@@ -658,6 +670,8 @@ class IntegrationsRepository(BaseRepository[Integration]):
 
         if request.entity_id is not None:
             mapping.entity_id = request.entity_id
+        if "connection_field_overrides" in request.model_fields_set:
+            mapping.connection_field_overrides = request.connection_field_overrides
         if request.entity_name is not None:
             mapping.entity_name = request.entity_name
         if request.oauth_token_id is not None:

@@ -32,6 +32,7 @@ class ToolEvent:
     type: Literal["tool_call", "tool_result", "tool_error"]
     tool_name: str
     arguments: dict[str, Any]
+    call_id: str | None = None
     result: Any | None = None
     error: str | None = None
     duration_ms: int | None = None
@@ -71,6 +72,16 @@ _CODE_MODE_TOOL_RESULT_SCOPE: ContextVar[CodeModeToolResultScope | None] = Conte
 def get_code_mode_tool_result_scope() -> CodeModeToolResultScope | None:
     """Return the current outer CodeMode scope, if this is a nested dispatch."""
     return _CODE_MODE_TOOL_RESULT_SCOPE.get()
+
+
+@contextmanager
+def detached_code_mode_tool_results() -> Iterator[None]:
+    """Detach an independent run from an enclosing CodeMode tool call."""
+    token = _CODE_MODE_TOOL_RESULT_SCOPE.set(None)
+    try:
+        yield
+    finally:
+        _CODE_MODE_TOOL_RESULT_SCOPE.reset(token)
 
 
 @contextmanager
@@ -219,7 +230,10 @@ class BifrostToolset(AbstractToolset[object]):
         started = time.monotonic()
         if self._event_handler:
             await self._event_handler(
-                ToolEvent(type="tool_call", tool_name=name, arguments=tool_args)
+                ToolEvent(
+                    type="tool_call", tool_name=name, arguments=tool_args,
+                    call_id=ctx.tool_call_id,
+                )
             )
         schema = next(
             (definition.parameters for definition in self._definitions if definition.name == name),
@@ -235,6 +249,7 @@ class BifrostToolset(AbstractToolset[object]):
                             type="tool_error",
                             tool_name=name,
                             arguments=tool_args,
+                            call_id=ctx.tool_call_id,
                             error=message,
                             duration_ms=int((time.monotonic() - started) * 1_000),
                         )
@@ -251,6 +266,7 @@ class BifrostToolset(AbstractToolset[object]):
                             type="tool_error",
                             tool_name=name,
                             arguments=tool_args,
+                            call_id=ctx.tool_call_id,
                             error=message,
                             duration_ms=int((time.monotonic() - started) * 1_000),
                         )
@@ -265,6 +281,7 @@ class BifrostToolset(AbstractToolset[object]):
                         type="tool_error",
                         tool_name=name,
                         arguments=tool_args,
+                        call_id=ctx.tool_call_id,
                         error=str(exc),
                         duration_ms=int((time.monotonic() - started) * 1_000),
                     )
@@ -281,6 +298,7 @@ class BifrostToolset(AbstractToolset[object]):
                     type="tool_result",
                     tool_name=name,
                     arguments=tool_args,
+                    call_id=ctx.tool_call_id,
                     result=result,
                     duration_ms=int((time.monotonic() - started) * 1_000),
                 )

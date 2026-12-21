@@ -220,18 +220,15 @@ async def get_role_holders(
 async def get_role_permissions(
     session: AsyncSession, role_ids: list[UUID]
 ) -> dict[UUID, list[str]]:
-    """Each global role definition's granted permissions, sorted."""
-    from src.models.orm.users import RolePermission as RolePermissionORM
+    """Each role's effective grants, including its included roles.
 
-    rows = await session.execute(
-        select(RolePermissionORM.role_id, RolePermissionORM.permission)
-        .where(RolePermissionORM.role_id.in_(role_ids))
-        .order_by(RolePermissionORM.permission)
-    )
-    permissions: dict[UUID, list[str]] = {role_id: [] for role_id in role_ids}
-    for role_id, permission in rows.all():
-        permissions[role_id].append(permission)
-    return permissions
+    Display-only: one statement reads a consistent snapshot, so this does not
+    take the role graph lock and never queues behind a pending graph write.
+    """
+    from shared.role_membership import effective_permissions_by_role
+
+    permissions = await effective_permissions_by_role(session, role_ids)
+    return {role_id: sorted(held) for role_id, held in permissions.items()}
 
 
 async def get_role_placements(
@@ -272,17 +269,21 @@ async def attach_role_summaries(
     session: AsyncSession, roles: list[RolePublic], caller: "Caller"
 ) -> None:
     """Fill role summaries with original-reach SQL predicates before aggregation."""
+    from shared.role_membership import role_closure
+
     if not roles:
         return
     role_ids = [role.id for role in roles]
     counts = await get_consumer_counts(session, role_ids, caller)
     holders = await get_role_holders(session, role_ids, caller)
     permissions = await get_role_permissions(session, role_ids)
+    inclusions = await role_closure(session, role_ids)
     placements = await get_role_placements(session, role_ids, caller)
     for role in roles:
         role.consumer_counts = counts[role.id]
         role.holders = holders.get(role.id, 0)
         role.grants = permissions[role.id]
+        role.included_role_count = len(inclusions[role.id] - {role.id})
         role.placements = placements[role.id]
 
 
@@ -503,7 +504,11 @@ async def delete_role(
     from src.services.solutions.guard import (
         assert_role_not_bound_to_solution_managed,
     )
+    from shared.role_membership import direct_role_inclusion_edges, lock_role_graph
 
+    # Inclusion mutations take this graph lock exclusively. Acquire it before
+    # the role row so a delete cannot race a newly attached inclusion.
+    await lock_role_graph(session)
     result = await session.execute(select(RoleORM).where(RoleORM.id == role_id).with_for_update())
     role = result.scalar_one_or_none()
 
@@ -511,6 +516,8 @@ async def delete_role(
         raise RoleServiceError(404, "Role not found")
     if role.is_builtin:
         raise RoleServiceError(409, "Builtin roles cannot be deleted")
+    if await direct_role_inclusion_edges(session, [role_id]):
+        raise RoleServiceError(409, "Remove this role's inclusions before deleting it")
     from shared.base_role_defaults import BaseRoleDefaultError, refuse_referenced_default_base_role_deletion
 
     try:
@@ -720,8 +727,8 @@ async def assign_users_to_role(
     *,
     role_id: UUID,
     user_ids: list[str],
-) -> None:
-    """Assign users to a role (batch; skips unknown and already-assigned).
+) -> list[UUID]:
+    """Assign users to a role and return the user IDs to evict after commit.
 
     Each entry is a user UUID or an email address (resolved to a UUID;
     unresolvable entries are skipped with a warning, exactly like the
@@ -754,7 +761,7 @@ async def assign_users_to_role(
     role = await _load_role_info(session, role_id)
 
     # Resolve every entry before taking any user lock. The authorization step
-    # below locks each user FOR UPDATE; acquiring those locks in stable UUID
+    # below locks each user; acquiring those locks in stable UUID
     # order prevents two concurrent batches from deadlocking on each other's
     # existing members. Duplicates collapse here as well.
     resolved: set[UUID] = set()
@@ -824,26 +831,7 @@ async def assign_users_to_role(
         resource_id=role_id,
         details={"user_ids": user_ids},
     )
-
-    # Finish the DB transaction before touching Redis. Cache eviction is
-    # best-effort and must never hold the session open: the server drops
-    # idle-in-transaction connections, which poisons the audit SAVEPOINT.
-    await session.commit()
-
-    from src.core.cache import invalidate_role_users
-    from shared.role_cache import invalidate_user as invalidate_user_role_cache
-
-    # Invalidate cache (roles are global, no org_id needed). Evict only the
-    # resolved users' form caches instead of scanning the whole keyspace.
-    await invalidate_role_users(
-        None, str(role_id), user_ids=[str(uid) for uid in evict_user_ids]
-    )
-
-    # Per-user role cache: drop entries for every authorized user, including
-    # already-assigned ones, so a retry after a missed eviction cannot leave
-    # stale membership cached for an hour.
-    for affected in evict_user_ids:
-        await invalidate_user_role_cache(affected)
+    return evict_user_ids
 
 
 async def remove_users_from_role(
@@ -861,8 +849,6 @@ async def remove_users_from_role(
     protected users); one refusal refuses the whole call. The assignment's
     boundary rows go with it (database cascade).
     """
-    from src.core.cache import invalidate_role_users
-    from shared.role_cache import invalidate_user as invalidate_user_role_cache
     from shared.builtin_roles import PLATFORM_ADMIN_ROLE_ID
     from src.models import UserRole as UserRoleORM
     from src.services.authorization.enforce import operation_reach
@@ -903,10 +889,17 @@ async def remove_users_from_role(
         )
     )
     await session.flush()
-    await invalidate_role_users(None, str(role_id))
-    for user_id in holders:
-        await invalidate_user_role_cache(user_id)
     return holders
+
+
+async def invalidate_role_membership_caches(role_id: UUID, user_ids: list[UUID]) -> None:
+    """Invalidate the role and affected user caches after membership commits."""
+    from src.core.cache import invalidate_role_users
+    from shared.role_cache import invalidate_user
+
+    await invalidate_role_users(None, str(role_id))
+    for user_id in user_ids:
+        await invalidate_user(user_id)
 
 
 async def list_role_forms(

@@ -24,6 +24,8 @@ from src.worker.remote.protocol import (
     sign_hello,
     verify_hello,
     fragment,
+    ADDRESSED_AGENT_RUN_HANDLER,
+    SCHEDULED_AGENT_RUN_HANDLER,
     EXECUTION_HANDLERS,
     LEGACY_EXECUTION_HANDLERS,
     hello_execution_handlers,
@@ -36,6 +38,8 @@ def test_handler_negotiation_keeps_old_launchers_out_of_summary_claims() -> None
     assert hello_execution_handlers({"handlers": [list(pair) for pair in EXECUTION_HANDLERS]}) == (
         *LEGACY_EXECUTION_HANDLERS,
         ("workflow.execute", 2),
+        ADDRESSED_AGENT_RUN_HANDLER,
+        SCHEDULED_AGENT_RUN_HANDLER,
     )
     assert hello_execution_handlers({"handlers": [["agent.summarize", 2], ["agent.run", 1]]}) == (("agent.run", 1),)
 
@@ -236,3 +240,17 @@ def test_mixed_keys_follow_json_contract_in_small_and_fragmented_results(padding
         received = assembler.feed(ControlEnvelope.from_json(frame.to_json()))
     assert received is not None
     assert received.payload == json.loads(json.dumps(payload))
+
+
+def test_physical_shutdown_grace_is_shared_and_defaults_to_five_minutes(monkeypatch) -> None:
+    from src.worker.remote.protocol import worker_drain_grace_seconds
+
+    key = "BIFROST_WORKER_DRAIN_GRACE_SECONDS"
+    monkeypatch.delenv(key, raising=False)
+    assert worker_drain_grace_seconds() == 300
+    monkeypatch.setenv(key, "900")
+    assert worker_drain_grace_seconds() == 900
+    for invalid in ("0", "-1", "infinite"):
+        monkeypatch.setenv(key, invalid)
+        with pytest.raises(ValueError):
+            worker_drain_grace_seconds()

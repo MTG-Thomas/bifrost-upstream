@@ -159,6 +159,8 @@ async def test_chat_stream_contract_is_driven_by_pydantic_runtime(
     caller: Caller,
 ) -> None:
     executor._save_message = AsyncMock(side_effect=_saved_message)
+    executor._record_chat_tool = AsyncMock(side_effect=_saved_message)
+    executor._finish_chat_tool = AsyncMock()
     executor._record_ai_usage = AsyncMock()
     executor._build_message_history = AsyncMock(
         return_value=[
@@ -175,8 +177,11 @@ async def test_chat_stream_contract_is_driven_by_pydantic_runtime(
         new_callable=AsyncMock,
         return_value=client,
     ), patch(
-            "src.services.agent_runtime.model_factory.create_agent_model",
-            return_value=CountingTestModel(custom_output_text="Hello from Pydantic",),
+        "src.services.agent_runtime.model_factory.create_agent_model",
+        return_value=CountingTestModel(custom_output_text="Hello from Pydantic"),
+    ), patch(
+        "src.services.agent_router.AgentRouter.get_available_agents",
+        new=AsyncMock(return_value=[]),
     ):
         chunks = [
             chunk
@@ -188,6 +193,7 @@ async def test_chat_stream_contract_is_driven_by_pydantic_runtime(
                 enable_routing=False,
                 caller=caller,
                 run_user_id=None,
+                chat_run_id=uuid4(),
             )
         ]
 
@@ -197,6 +203,65 @@ async def test_chat_stream_contract_is_driven_by_pydantic_runtime(
     done = next(chunk for chunk in chunks if chunk.type == "done")
     assert done.content == "Hello from Pydantic"
     executor._record_ai_usage.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_chat_completes_and_records_usage_at_iteration_only_limit(
+    executor: AgentExecutor,
+    conversation,
+    caller: Caller,
+) -> None:
+    agent = MagicMock(
+        id=uuid4(),
+        name="Test Agent",
+        organization_id=None,
+        delegated_agents=[],
+        max_iterations=1,
+        max_token_budget=None,
+        llm_max_tokens=None,
+    )
+    executor._save_message = AsyncMock(side_effect=_saved_message)
+    executor._record_ai_usage = AsyncMock()
+    executor._get_agent_tools = AsyncMock(return_value=[])
+    executor._build_message_history = AsyncMock(
+        return_value=[LLMMessage(role="system", content="Be useful")]
+    )
+    client = PydanticAIClient(
+        LLMConfig(provider="openai", model="test-model", api_key="test-key")
+    )
+    # An empty model response prompts a retry, which the iteration limit rejects.
+    model = CapturingTestModel(call_tools=[], custom_output_text="")
+
+    with (
+        patch(
+            "src.services.agent_executor.authorize_agent_execution",
+            new=AsyncMock(return_value=(caller, agent)),
+        ),
+        patch("src.services.agent_executor.get_llm_client", new=AsyncMock(return_value=client)),
+        patch("src.services.agent_runtime.model_factory.create_agent_model", return_value=model),
+    ):
+        chunks = [chunk async for chunk in executor.chat(
+            agent, conversation, "Hello", enable_routing=False, caller=caller,
+            run_user_id=None, user_message_id=uuid4(),
+        )]
+
+    assert len(model.requests) == 1
+    done = chunks[-1]
+    assert (done.type, done.run_status, done.error) == ("done", "completed", None)
+    assert done.content and "reached this run's limit" in done.content
+    assert not any(chunk.type == "context_warning" for chunk in chunks)
+
+    executor._save_message.assert_awaited_once()
+    saved = executor._save_message.await_args.kwargs
+    assert saved["role"] == MessageRole.ASSISTANT
+    assert saved["content"] == done.content
+    assert str(saved["message_id"]) == done.message_id
+
+    executor._record_ai_usage.assert_awaited_once()
+    recorded = executor._record_ai_usage.await_args.kwargs
+    assert recorded["message_id"] == saved["message_id"]
+    assert recorded["input_tokens"] == saved["token_count_input"] > 0
+    assert recorded["output_tokens"] == saved["token_count_output"]
 
 
 @pytest.mark.asyncio
@@ -511,7 +576,8 @@ async def test_chat_maps_pydantic_tool_events_to_existing_bifrost_contract(
     agent.organization_id = uuid4()
 
     executor._save_message = AsyncMock(side_effect=_saved_message)
-    executor._update_tool_call_message = AsyncMock()
+    executor._record_chat_tool = AsyncMock(side_effect=_saved_message)
+    executor._finish_chat_tool = AsyncMock()
     executor._record_ai_usage = AsyncMock()
     executor._get_agent_tools = AsyncMock(
         return_value=[
@@ -568,6 +634,7 @@ async def test_chat_maps_pydantic_tool_events_to_existing_bifrost_contract(
                 enable_routing=False,
                 caller=caller,
                 run_user_id=None,
+                chat_run_id=uuid4(),
             )
         ]
 
@@ -597,6 +664,8 @@ async def test_chat_uses_persisted_user_message_without_duplication(
     user_message_id = uuid4()
 
     executor._save_message = AsyncMock(side_effect=_saved_message)
+    executor._record_chat_tool = AsyncMock(side_effect=_saved_message)
+    executor._finish_chat_tool = AsyncMock()
     executor._record_ai_usage = AsyncMock()
     executor._build_message_history = AsyncMock(
         return_value=[
@@ -604,10 +673,9 @@ async def test_chat_uses_persisted_user_message_without_duplication(
             LLMMessage(role="user", content="Prior message"),
         ]
     )
-    executor._is_first_user_message = AsyncMock(return_value=True)
     router = MagicMock()
     router.parse_mention = AsyncMock(return_value=None)
-    router.route_message = AsyncMock(return_value=None)
+    router.get_available_agents = AsyncMock(return_value=[])
     router.strip_mention = MagicMock(side_effect=lambda text: text)
     client = PydanticAIClient(
         LLMConfig(provider="openai", model="test-model", api_key="test-key")
@@ -635,13 +703,10 @@ async def test_chat_uses_persisted_user_message_without_duplication(
                 user_message_id=user_message_id,
                 caller=caller,
                 run_user_id=None,
+                chat_run_id=uuid4(),
             )
         ]
 
-    executor._is_first_user_message.assert_awaited_once_with(
-        conversation.id,
-        exclude_message_id=user_message_id,
-    )
     user_persistence_calls = [
         call for call in executor._save_message.await_args_list if call.kwargs.get("role") == MessageRole.USER
     ]
@@ -649,3 +714,32 @@ async def test_chat_uses_persisted_user_message_without_duplication(
     done = next(chunk for chunk in chunks if chunk.type == "done")
     assert done.message_id is not None
     assert next(call for call in executor._save_message.await_args_list if call.kwargs.get("role") == MessageRole.ASSISTANT)
+
+
+@pytest.mark.asyncio
+async def test_chat_reports_pre_chain_failure_without_masking(
+    executor: AgentExecutor,
+    conversation,
+    caller: Caller,
+) -> None:
+    message = "Model profile 'Everyday' is not configured for PDF input."
+    with patch(
+        "src.services.agent_executor.AIModelService.resolve_chat_profile",
+        new=AsyncMock(side_effect=ValueError(message)),
+    ):
+        chunks = [
+            chunk
+            async for chunk in executor.chat(
+                None,
+                conversation,
+                "Hello",
+                stream=True,
+                enable_routing=False,
+                caller=caller,
+                run_user_id=None,
+            )
+        ]
+
+    error = next(chunk for chunk in chunks if chunk.type == "error")
+    assert error.error == message
+    assert error.run_status == "failed"

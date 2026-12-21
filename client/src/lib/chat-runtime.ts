@@ -866,6 +866,18 @@ function applyToolResult(
 	const result = chunk.tool_result.result;
 	const isPlatformJob = isPlatformJobResult(result);
 	const keepRunning = isPlatformJob && isNonterminalPlatformJobResult(result);
+	const viewerResult = chunk.tool_result.error
+		? {
+				error: chunk.tool_result.error,
+				result,
+				...(chunk.tool_result.error_type
+					? { error_type: chunk.tool_result.error_type }
+					: {}),
+				...(chunk.tool_result.metadata
+					? { metadata: chunk.tool_result.metadata }
+					: {}),
+			}
+		: result;
 
 	projection.messages[messageIndex] = {
 		...existing,
@@ -874,9 +886,8 @@ function applyToolResult(
 			: chunk.tool_result.error
 				? "error"
 				: "completed",
-		tool_result: chunk.tool_result.error
-			? { error: chunk.tool_result.error }
-			: result,
+		tool_result: viewerResult,
+		subagent: chunk.tool_result.subagent ?? existing.subagent,
 		duration_ms: chunk.tool_result.duration_ms ?? existing.duration_ms,
 		sequence: Math.max(existing.sequence, sequence),
 		run_id: run.run_id,
@@ -919,32 +930,6 @@ function applyArtifactReady(
 		run_id: run.run_id,
 	};
 	updateRunStatus(run, "running");
-}
-
-function applyAgentSwitch(
-	projection: ChatProjection,
-	run: ChatRunProjection,
-	chunk: ChatStreamChunk,
-	sequence: number,
-	occurredAt: string,
-	eventId: string | null,
-): void {
-	if (!chunk.agent_switch) return;
-
-	addSystemEvent(projection, {
-		type: "agent_switch",
-		id:
-			eventId ??
-			makeSyntheticEventId("agent_switch", run.run_id, sequence),
-		conversation_id: projection.conversation_id,
-		run_id: run.run_id,
-		turn_id: run.user_message_id,
-		timestamp: occurredAt,
-		sequence,
-		agent_id: chunk.agent_switch.agent_id,
-		agent_name: chunk.agent_switch.agent_name,
-		reason: chunk.agent_switch.reason,
-	});
 }
 
 function applyContextWarning(
@@ -1036,6 +1021,24 @@ function applyError(
 	run.streaming_message_id = null;
 }
 
+function removeOtherSyntheticAssistantMessages(
+	projection: ChatProjection,
+	run: ChatRunProjection,
+): void {
+	const keepId = run.assistant_message_id;
+	if (!keepId) return;
+
+	projection.messages = projection.messages.filter(
+		(message) =>
+			!(
+				message.role === "assistant" &&
+				message.run_id === run.run_id &&
+				message.id.startsWith("synthetic:") &&
+				message.id !== keepId
+			),
+	);
+}
+
 function applyDone(
 	projection: ChatProjection,
 	run: ChatRunProjection,
@@ -1064,6 +1067,8 @@ function applyDone(
 			terminalStatus !== "failed" &&
 			terminalStatus !== "cancelled",
 	);
+
+	removeOtherSyntheticAssistantMessages(projection, run);
 
 	run.status = terminalStatus;
 }
@@ -1432,16 +1437,6 @@ function applyEnvelopeToProjection(
 			break;
 		case "assistant_message_end":
 			applyAssistantMessageEnd(projection, run, chunk, sequence);
-			break;
-		case "agent_switch":
-			applyAgentSwitch(
-				projection,
-				run,
-				chunk,
-				sequence,
-				occurredAt,
-				dedupeId,
-			);
 			break;
 		case "context_warning":
 			applyContextWarning(

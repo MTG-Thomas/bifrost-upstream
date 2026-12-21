@@ -142,6 +142,29 @@ class TestApplicationCRUD:
         finally:
             _delete_app(e2e_client, platform_admin.headers, app["id"])
 
+    def test_openapi_uses_one_application_detail_path(self, e2e_client):
+        response = e2e_client.get("/openapi.json")
+        assert response.status_code == 200, response.text
+        paths = response.json()["paths"]
+        detail_paths = {
+            path for path in paths
+            if path.startswith("/api/applications/{") and path.count("/") == 3
+        }
+        path = "/api/applications/{application_ref}"
+        assert detail_paths == {path}
+        for method, action, path_format in (
+            ("get", "get", None),
+            ("patch", "update", "uuid"),
+            ("delete", "delete", "uuid"),
+        ):
+            operation = paths[path][method]
+            assert operation["operationId"] == f"apps.{action}"
+            (param,) = [item for item in operation["parameters"] if item["in"] == "path"]
+            assert param["name"] == "application_ref"
+            assert param["required"]
+            assert param["schema"]["type"] == "string"
+            assert param["schema"].get("format") == path_format
+
     def test_get_application_by_slug(self, e2e_client, platform_admin):
         """Get application by slug."""
         app = _create_app(e2e_client, platform_admin.headers, "get-test-app", name="Get Test App")
@@ -843,6 +866,40 @@ class TestApplicationDBStorage:
 @pytest.mark.e2e
 class TestCodeEngineApps:
     """Test code engine application features."""
+
+    def test_app_file_move_preserves_existing_paths(self, e2e_client, platform_admin):
+        headers = platform_admin.headers
+        app = _create_app(e2e_client, headers, "code-move-test", app_model="inline_v1")
+        files = f"/api/applications/{app['id']}/files"
+        original_path = "pages/index.tsx"
+        try:
+            original = e2e_client.get(f"{files}/{original_path}", headers=headers)
+            assert original.status_code == 200, original.text
+            source = original.json()["source"]
+
+            duplicate = e2e_client.put(f"{files}/{original_path}", headers=headers, json={
+                "source": "", "create_only": True,
+            })
+            assert duplicate.status_code == 409, duplicate.text
+
+            collision = e2e_client.post(f"{files}/move", headers=headers, json={
+                "source_path": original_path, "destination_path": "_layout.tsx",
+            })
+            assert collision.status_code == 409, collision.text
+            layout = e2e_client.get(f"{files}/_layout.tsx", headers=headers)
+            assert "RootLayout" in layout.json()["source"]
+
+            new_path = "pages/moved.tsx"
+            moved = e2e_client.post(f"{files}/move", headers=headers, json={
+                "source_path": original_path, "destination_path": new_path,
+            })
+            assert moved.status_code == 200, moved.text
+            assert moved.json()["source"] == source
+            assert e2e_client.get(f"{files}/{original_path}", headers=headers).status_code == 404
+            saved = e2e_client.get(f"{files}/{new_path}", headers=headers)
+            assert saved.json()["source"] == source
+        finally:
+            _delete_app(e2e_client, headers, app["id"])
 
     def test_app_scaffolds_files(self, e2e_client, platform_admin):
         """Creating an app scaffolds initial files (code engine is now the only engine)."""

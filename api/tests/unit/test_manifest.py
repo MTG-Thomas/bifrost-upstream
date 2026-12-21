@@ -1,4 +1,6 @@
 """Tests for manifest parser."""
+from pathlib import Path
+
 import pytest
 from uuid import uuid4
 
@@ -1199,6 +1201,11 @@ class TestTablePoliciesManifest:
                                 "eq": [{"row": "owner_id"}, {"user": "user_id"}],
                             },
                         },
+                        {
+                            "name": "workflow_writes",
+                            "actions": ["create", "update"],
+                            "when": {"authority": "workflow"},
+                        },
                     ],
                 },
             },
@@ -1207,7 +1214,7 @@ class TestTablePoliciesManifest:
         manifest = parse_manifest(yaml.dump(raw, default_flow_style=False))
         table = manifest.tables[table_id]
         assert table.policies is not None
-        assert len(table.policies) == 2
+        assert len(table.policies) == 3
         first = table.policies[0]
         assert isinstance(first, ManifestPolicy)
         assert first.name == "admin_bypass"
@@ -1219,8 +1226,9 @@ class TestTablePoliciesManifest:
         restored = parse_manifest(output)
         restored_table = restored.tables[table_id]
         assert restored_table.policies is not None
-        assert len(restored_table.policies) == 2
+        assert len(restored_table.policies) == 3
         assert restored_table.policies[0].name == "admin_bypass"
+        assert restored_table.policies[2].when == {"authority": "workflow"}
         assert restored_table.policies[1].when == {
             "eq": [{"row": "owner_id"}, {"user": "user_id"}],
         }
@@ -2697,6 +2705,23 @@ class TestMCPServerManifest:
             in restored.mcp_servers[platform_id].connections
         )
 
+    def test_private_template_catalog_round_trip(self, mcp_manifest_data):
+        from bifrost.manifest import parse_manifest, serialize_manifest, validate_manifest
+
+        manifest = parse_manifest(yaml.dump(mcp_manifest_data["manifest"]))
+        server = next(s for s in manifest.mcp_servers.values() if s.organization_id is None)
+        server.allow_personal_connections = True
+        catalog = next(iter(server.connections.values()))
+        catalog.organization_id = None
+        catalog.use_personal_connections = True
+        catalog.token_endpoint_auth_method = "none"
+        catalog.available_in_chat = catalog.available_to_autonomous = False
+        catalog.server_url_override = catalog.service_oauth_token_id = None
+        assert not validate_manifest(manifest)
+        assert parse_manifest(serialize_manifest(manifest)) == manifest
+        catalog.available_in_chat = True
+        assert any("private template catalog" in error for error in validate_manifest(manifest))
+
     def test_mcp_secret_not_in_manifest(self, mcp_manifest_data):
         """encrypted_client_secret is never in the serialized manifest output."""
         from bifrost.manifest import parse_manifest, serialize_manifest
@@ -2780,6 +2805,24 @@ def test_app_model_round_trips_through_manifest():
     assert m.app_model == "standalone_v2"
     # default when omitted
     assert ManifestApp(id="a2", path="apps/y").app_model == "inline_v1"
+
+
+def test_app_connection_requirements_round_trip_through_manifest():
+    """Standalone Apps explicitly carry approved local connection templates."""
+    from bifrost.manifest import ManifestApp
+
+    entry = ManifestApp(
+        id="a1",
+        path="apps/x",
+        connection_requirements=[
+            {"name": "GitHub", "kind": "integration"},
+            {"name": "PSA", "kind": "mcp_server"},
+        ],
+    )
+    assert [requirement.model_dump() for requirement in entry.connection_requirements] == [
+        {"name": "GitHub", "kind": "integration"},
+        {"name": "PSA", "kind": "mcp_server"},
+    ]
 
 
 def test_manifest_workflow_carries_tool_description():
@@ -3260,8 +3303,6 @@ class TestSolutionFilePolicyBundleRoundTrip:
 
     def test_capture_export_collect_round_trip(self, tmp_path):
         """A captured solution policy survives yaml export + CLI collect intact."""
-        import pathlib
-
         from bifrost.commands.solution import _collect_file_policies
         from src.services.solutions.export import _manifest_yaml
 
@@ -3293,7 +3334,7 @@ class TestSolutionFilePolicyBundleRoundTrip:
         (ws / ".bifrost").mkdir(parents=True)
         (ws / ".bifrost" / "file-policies.yaml").write_text(yaml_text)
 
-        collected = _collect_file_policies(pathlib.Path(ws))
+        collected = _collect_file_policies(Path(ws))
         by_id = {c["id"]: c for c in collected}
         assert set(by_id) == {root_id, prefix_id}
         # Root seed row round-trips with empty path + its ref list.
@@ -3306,12 +3347,10 @@ class TestSolutionFilePolicyBundleRoundTrip:
 
     def test_collect_absent_file_returns_empty(self, tmp_path):
         """No .bifrost/file-policies.yaml -> empty list (not an error)."""
-        import pathlib
-
         from bifrost.commands.solution import _collect_file_policies
 
         (tmp_path / ".bifrost").mkdir(parents=True)
-        assert _collect_file_policies(pathlib.Path(tmp_path)) == []
+        assert _collect_file_policies(Path(tmp_path)) == []
 
 
 def test_manifest_workflow_git_sync_view_ignores_requested_permissions():
@@ -3351,6 +3390,8 @@ def test_integration_notes_round_trip_from_row_through_yaml_to_import_values():
     row = SimpleNamespace(
         id=uuid4(),
         name="Service Desk",
+        connection_fields=[{"key": "tenant", "label": "Tenant", "managed": True}],
+        allow_personal_connections=True,
         description=None,
         notes=notes,
         workflow_links=[],
@@ -3361,7 +3402,10 @@ def test_integration_notes_round_trip_from_row_through_yaml_to_import_values():
     )
     manifest = Manifest(integrations={str(row.id): ManifestIntegration.from_row(row)})
     restored = parse_manifest(serialize_manifest(manifest)).integrations[str(row.id)]
-    assert restored.to_orm_values(Destination.GIT_SYNC).direct["notes"] == notes
+    fields = restored.to_orm_values(Destination.GIT_SYNC).direct
+    assert fields["notes"] == notes
+    assert fields["allow_personal_connections"] is True
+    assert fields["connection_fields"] == row.connection_fields
 
 
 @pytest.mark.parametrize("parent,key", [(None, "pbxs"), (str(uuid4()), "default")])

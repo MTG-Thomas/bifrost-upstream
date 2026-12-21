@@ -5,7 +5,6 @@ Database operations for workflow executions.
 Handles CRUD operations for Execution and ExecutionLog tables.
 """
 
-import json
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -20,6 +19,7 @@ if TYPE_CHECKING:
 from shared.run_lineage import lineage_columns
 from src.core.log_safety import log_safe
 from src.core.principal import UserPrincipal
+from src.core.workflow_result import EncodedWorkflowResult, encode_workflow_result
 from src.models import (
     AIUsage,
     AIUsagePublicSimple,
@@ -54,22 +54,10 @@ def owned_workflow_run_predicates(worker_id: UUID) -> tuple[ColumnElement[bool],
 
 
 def _make_json_safe(value: Any) -> Any:
-    """
-    Convert a value to be JSON-safe for JSONB storage.
-
-    Handles datetime, UUID, Decimal, and other non-serializable types
-    by converting them to their string representations.
-
-    Args:
-        value: Any value that may contain non-JSON-serializable types
-
-    Returns:
-        JSON-safe value with all non-serializable types converted to strings
-    """
-    if value is None:
-        return None
-    # Round-trip through JSON with default=str to handle any non-serializable types
-    return json.loads(json.dumps(value, default=str))
+    """Return a workflow result normalized for PostgreSQL JSONB."""
+    if isinstance(value, EncodedWorkflowResult):
+        return value.value
+    return encode_workflow_result(value).value
 
 
 class ExecutionRepository(BaseRepository[Execution]):
@@ -251,6 +239,8 @@ class ExecutionRepository(BaseRepository[Execution]):
         time_saved: int | None = None,
         value: float | None = None,
         owner_worker_id: UUID | None = None,
+        *,
+        error_details: dict[str, Any] | None = None,
     ) -> bool:
         """
         Update an execution record with results.
@@ -266,11 +256,12 @@ class ExecutionRepository(BaseRepository[Execution]):
             status: New status
             result: Execution result
             error_message: Error message if failed
-            error_type: Error type if failed (not stored, for logging)
+            error_type: Error type if failed.
+            error_details: Structured recovery details for a failed execution.
             duration_ms: Execution duration in milliseconds
             logs: Execution logs to persist
-            variables: Runtime variables
-            execution_context: Execution context (trigger, user, source metadata)
+            variables: Runtime variables normalized for JSONB
+            execution_context: Execution context normalized for JSONB
             metrics: Resource metrics (peak_memory_bytes, cpu_*_seconds)
             time_saved: Final time saved in minutes
             value: Final value generated
@@ -294,32 +285,31 @@ class ExecutionRepository(BaseRepository[Execution]):
         }
 
         if result is not None:
-            update_values["result"] = _make_json_safe(result)
+            normalized = _make_json_safe(result)
+            update_values["result"] = normalized
             # Normalize result_type to frontend-friendly values
-            python_type = type(result).__name__
-            if python_type in ("dict", "list"):
-                update_values["result_type"] = "json"
-            elif python_type == "str":
-                # Check if it's HTML
-                if isinstance(result, str) and result.strip().startswith("<"):
-                    update_values["result_type"] = "html"
-                else:
-                    update_values["result_type"] = "text"
+            python_type = result.python_type if isinstance(result, EncodedWorkflowResult) else type(result).__name__
+            if python_type == "str":
+                update_values["result_type"] = "html" if isinstance(normalized, str) and normalized.strip().startswith("<") else "text"
             else:
-                update_values["result_type"] = "json"  # Default to json
+                update_values["result_type"] = "json"
 
         if error_message is not None:
             update_values["error_message"] = error_message
+        if error_type is not None:
+            update_values["error_type"] = error_type
+        if error_details is not None:
+            update_values["error_details"] = _make_json_safe(error_details)
 
         if duration_ms is not None:
             update_values["duration_ms"] = duration_ms
             update_values["completed_at"] = datetime.now(timezone.utc)
 
         if variables is not None:
-            update_values["variables"] = _make_json_safe(variables)
+            update_values["variables"] = variables
 
         if execution_context is not None:
-            update_values["execution_context"] = _make_json_safe(execution_context)
+            update_values["execution_context"] = execution_context
 
         # Resource metrics
         if metrics is not None:
@@ -576,6 +566,8 @@ class ExecutionRepository(BaseRepository[Execution]):
             result=execution.result,
             result_type=execution.result_type,
             error_message=execution.error_message,
+            error_type=execution.error_type,
+            details=execution.error_details,
             duration_ms=execution.duration_ms,
             started_at=execution.started_at,
             completed_at=execution.completed_at,
@@ -753,6 +745,8 @@ class ExecutionRepository(BaseRepository[Execution]):
             result=execution.result,
             result_type=execution.result_type,
             error_message=execution.error_message,
+            error_type=execution.error_type,
+            details=execution.error_details,
             duration_ms=execution.duration_ms,
             started_at=execution.started_at,
             completed_at=execution.completed_at,
@@ -856,6 +850,8 @@ async def update_execution(
     value: float | None = None,
     session: "AsyncSession | None" = None,
     owner_worker_id: UUID | None = None,
+    *,
+    error_details: dict[str, Any] | None = None,
 ) -> bool:
     """
     Update an execution record with results; whether it was written.
@@ -880,6 +876,7 @@ async def update_execution(
             result=result,
             error_message=error_message,
             error_type=error_type,
+            error_details=error_details,
             duration_ms=duration_ms,
             logs=logs,
             variables=variables,

@@ -90,6 +90,7 @@ async def _emit(
             body,
             organization_id=UUID(str(organization_id)) if organization_id else None,
             triggered_by=triggered_by,
+            platform_broadcast=True,
         )
     except Exception as exc:
         logger.warning(
@@ -124,7 +125,7 @@ class EventUser(Protocol):
         raise NotImplementedError
 
 
-SignInMethod = Literal["password", "passkey", "sso"]
+SignInMethod = Literal["password", "passkey", "sso", "magic_link"]
 UserCreationMethod = Literal["admin", "sso_provisioning", "registration", "bootstrap"]
 
 # Verified id_token claims that describe the token exchange rather than the

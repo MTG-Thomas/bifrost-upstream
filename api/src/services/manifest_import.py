@@ -576,14 +576,10 @@ class ManifestResolver:
 
     def __init__(self, db: AsyncSession):
         self.db = db
-        # (org_id_str_or_None, key) for every Config touched (upserted or
-        # deleted) during this import. The import writes Config rows directly
-        # (raw Upsert/delete ops), bypassing the PUT /api/config handler that
-        # normally invalidates the read-through cache in ConfigRepository. The
-        # importer drains this set after the transaction commits and calls
-        # invalidate_config on each, so a renamed/moved/deleted config (or a
-        # changed non-secret value) does not keep serving stale until TTL.
-        self.configs_touched: set[tuple[str | None, str]] = set()
+        # Cache identities for standalone Config rows touched by this import.
+        # The caller invalidates them after commit.
+        self.config_scopes_touched: set[str | None] = set()
+        self.table_policy_changes: set[str] = set()
         self._skip_role_sync = False
         # Target scope for workspace-partial lookups (None = global). Set only
         # for the duration of plan_partial_import.
@@ -759,8 +755,13 @@ class ManifestResolver:
             )
         )
         cache["config_by_natural"] = {}
+        cache["standalone_config_scopes"] = {}
         for row in cfg_result.all():
             cache["config_by_natural"][(row[1], row[2], row[3])] = (row[0], row[4], row[5], row[6])
+            if row[2] is None:
+                cache["standalone_config_scopes"][row[0]] = (
+                    str(row[3]) if row[3] is not None else None
+                )
 
         # Policy rules: {(name, domain, org_id): id} + {id} set
         from src.models.orm.policy_rule import PolicyRule as PolicyRuleOrm
@@ -1842,6 +1843,10 @@ class ManifestResolver:
         # Helper: query stale IDs (+ names when available) and bulk-delete
         async def _bulk_delete(model: type, base_filter: list, present: list[UUID], entity_type: str) -> int:
             """Find IDs not in present list and delete them. Returns count."""
+            from shared.role_membership import direct_role_inclusion_edges, lock_role_graph
+
+            if model is Role and not dry_run:
+                await lock_role_graph(self.db)
             has_name = "name" in model.__table__.columns  # type: ignore[attr-defined]
             if has_name:
                 q = select(model.id, model.name).where(*base_filter)  # type: ignore[attr-defined]
@@ -1858,6 +1863,24 @@ class ManifestResolver:
                 rows = [row for row in rows if (entity_type, str(row[0])) in approved_deletes]
             if not rows:
                 return 0
+            if model is Role:
+                stale_roles = {row[0]: row[1] for row in rows}
+                edges = await direct_role_inclusion_edges(self.db, stale_roles)
+                linked_roles = {role_id for edge in edges for role_id in edge} & stale_roles.keys()
+                if linked_roles:
+                    raise DefinitionValidationError([
+                        DefinitionIssue(
+                            path=".bifrost/roles.yaml",
+                            location=(),
+                            code="role_has_inclusions",
+                            message=(
+                                f"{name} is still linked to other roles. Role inclusions are not stored "
+                                "in .bifrost/, so remove them on the instance first (the role's Members "
+                                "tab, or `bifrost roles exclude <role> <included-role>`), then sync again."
+                            ),
+                        )
+                        for name in sorted(stale_roles[role_id] for role_id in linked_roles)
+                    ])
             stale_ids = []
             for row in rows:
                 sid = row[0]
@@ -1959,7 +1982,7 @@ class ManifestResolver:
             *export_criteria(Integration)
         )
         cfg_q = select(
-            Config.id, Config.organization_id, Config.key
+            Config.id, Config.organization_id, Config.key, Config.integration_id
         ).where(
             Config.config_schema_id.is_(None),
             or_(
@@ -1980,7 +2003,7 @@ class ManifestResolver:
             ]
         stale_cfg_ids = [row[0] for row in stale_cfg_rows]
         if stale_cfg_ids:
-            for sid, s_org_id, s_key in stale_cfg_rows:
+            for sid, s_org_id, s_key, integration_id in stale_cfg_rows:
                 logger.info(f"Deleting config {sid} — removed from repo")
                 entity_changes.append(EntityChange(
                     action="removed",
@@ -1988,11 +2011,10 @@ class ManifestResolver:
                     name=str(sid),
                     entity_id=str(sid),
                 ))
-                # Record for post-commit cache invalidation (the deleted row
-                # would otherwise keep serving from the read-through cache).
-                self.configs_touched.add(
-                    (str(s_org_id) if s_org_id is not None else None, s_key)
-                )
+                if not dry_run and integration_id is None:
+                    self.config_scopes_touched.add(
+                        str(s_org_id) if s_org_id is not None else None
+                    )
             if not dry_run:
                 await self.db.execute(
                     sa_delete(Config).where(Config.id.in_(stale_cfg_ids))
@@ -2222,6 +2244,8 @@ class ManifestResolver:
             "notes": fields.get("notes"),
             "workflow_links": fields["workflow_links"],
             "entity_id": fields["entity_id"],
+            "connection_fields": fields["connection_fields"],
+            "allow_personal_connections": fields["allow_personal_connections"],
             "entity_id_name": fields["entity_id_name"],
             "default_entity_id": fields["default_entity_id"],
             "list_entities_data_provider_id": (
@@ -2471,6 +2495,7 @@ class ManifestResolver:
                 existing_m = existing_m_by_org[org_key]
                 existing_m.entity_id = mapping.entity_id
                 existing_m.entity_name = mapping.entity_name
+                existing_m.connection_field_overrides = mapping.connection_field_overrides
                 if mapping.oauth_token_id is not None:
                     existing_m.oauth_token_id = UUID(mapping.oauth_token_id)
             else:
@@ -2479,6 +2504,7 @@ class ManifestResolver:
                     organization_id=UUID(mapping.organization_id) if mapping.organization_id else None,
                     entity_id=mapping.entity_id,
                     entity_name=mapping.entity_name,
+                    connection_field_overrides=mapping.connection_field_overrides,
                     oauth_token_id=UUID(mapping.oauth_token_id) if mapping.oauth_token_id else None,
                 )
                 await self.db.execute(m_stmt)
@@ -2514,14 +2540,11 @@ class ManifestResolver:
         integ_id = UUID(vals["integration_id"]) if vals["integration_id"] else None
         org_id = UUID(vals["organization_id"]) if vals["organization_id"] else None
 
-        # Record for post-commit cache invalidation. Only non-integration
-        # configs are read through ConfigRepository's cache (merged_for_sdk /
-        # get_config exclude integration_id IS NOT NULL), so those are the only
-        # ones whose cache can go stale on a value/key change here.
+        # Track both scopes when a standalone config moves between them.
+        if cfg_id in cache["standalone_config_scopes"]:
+            self.config_scopes_touched.add(cache["standalone_config_scopes"][cfg_id])
         if integ_id is None:
-            self.configs_touched.add(
-                (str(org_id) if org_id is not None else None, vals["key"])
-            )
+            self.config_scopes_touched.add(str(org_id) if org_id is not None else None)
 
         # Check prefetch cache for existing config by natural key
         cache_hit = cache["config_by_natural"].get((vals["key"], integ_id, org_id))
@@ -2818,6 +2841,11 @@ class ManifestResolver:
             existing_by_natural = (await self.db.execute(natural_q)).scalar_one_or_none()
 
         if existing_by_natural is not None:
+            previous_access = (await self.db.execute(
+                select(Table.access).where(Table.id == existing_by_natural)
+            )).scalar_one()
+            if previous_access != access or existing_by_natural != table_id:
+                self.table_policy_changes.add(str(existing_by_natural))
             if existing_by_natural != table_id:
                 # ID mismatch (cross-env) — realign the DB row's ID to the manifest ID.
                 # Documents have ON UPDATE CASCADE on table_id so they follow along.
@@ -2846,6 +2874,11 @@ class ManifestResolver:
             ).scalar_one_or_none()
 
         if existing_by_id is not None:
+            previous_access = (await self.db.execute(
+                select(Table.access).where(Table.id == table_id)
+            )).scalar_one()
+            if previous_access != access:
+                self.table_policy_changes.add(str(table_id))
             await self.db.execute(
                 update(Table)
                 .where(Table.id == table_id)
@@ -3387,6 +3420,8 @@ class ManifestResolver:
             id=server_id,
             name=server_name,
             server_url=vals["server_url"],
+            connection_fields=vals["connection_fields"],
+            allow_personal_connections=vals["allow_personal_connections"],
             oauth_provider_id=oauth_provider_id,
             redirect_url=vals["redirect_url"],
             discovery_metadata=vals["discovery_metadata"],
@@ -3397,6 +3432,8 @@ class ManifestResolver:
             set_={
                 "name": server_name,
                 "server_url": vals["server_url"],
+                "connection_fields": vals["connection_fields"],
+                "allow_personal_connections": vals["allow_personal_connections"],
                 "oauth_provider_id": oauth_provider_id,
                 "redirect_url": vals["redirect_url"],
                 "discovery_metadata": vals["discovery_metadata"],
@@ -3415,7 +3452,7 @@ class ManifestResolver:
         *,
         server_id: str,
     ) -> None:
-        """Resolve a per-org MCP connection from manifest by UUID upsert.
+        """Resolve an MCP client or organization connection from manifest by UUID upsert.
 
         Skips connections whose parent server wasn't imported in this run
         to avoid FK violations (mirrors the workflow-skip pattern in
@@ -3443,18 +3480,23 @@ class ManifestResolver:
             return
 
         conn_uuid = UUID(connection_id)
-        org_uuid = UUID(mconn.organization_id)
+        org_uuid = UUID(mconn.organization_id) if mconn.organization_id else None
+        # Older files omit these fields. Preserve the local authentication
+        # policy on updates and let column defaults apply on first import.
+        policy = mconn.model_dump(include={"token_endpoint_auth_method", "use_personal_connections"}, exclude_none=True)
         server_uuid = UUID(server_id)
 
         # Insert: empty secret placeholder (the connect popup must overwrite).
         # Update: keep existing encrypted_client_secret intact.
         stmt = insert(MCPConnection).values(
+            **policy,
             id=conn_uuid,
             server_id=server_uuid,
             organization_id=org_uuid,
             client_id=mconn.client_id,
             encrypted_client_secret="",
             server_url_override=mconn.server_url_override,
+            connection_field_overrides=mconn.connection_field_overrides,
             available_in_chat=mconn.available_in_chat,
             available_to_autonomous=mconn.available_to_autonomous,
             service_oauth_token_id=(
@@ -3465,10 +3507,10 @@ class ManifestResolver:
         ).on_conflict_do_update(
             index_elements=["id"],
             set_={
-                "server_id": server_uuid,
-                "organization_id": org_uuid,
+                **policy,
                 "client_id": mconn.client_id,
                 "server_url_override": mconn.server_url_override,
+                "connection_field_overrides": mconn.connection_field_overrides,
                 "available_in_chat": mconn.available_in_chat,
                 "available_to_autonomous": mconn.available_to_autonomous,
                 "service_oauth_token_id": (
@@ -3478,8 +3520,12 @@ class ManifestResolver:
                 ),
                 "updated_at": datetime.now(timezone.utc),
             },
-        )
-        await self.db.execute(stmt)
+            # A stored client secret and grants belong to their original scope.
+            where=(MCPConnection.server_id == server_uuid)
+            & MCPConnection.organization_id.is_not_distinct_from(org_uuid),
+        ).returning(MCPConnection.id)
+        if (await self.db.execute(stmt)).scalar_one_or_none() is None:
+            raise ValueError("Cannot move an MCP connection to another server or organization")
 
         # Upsert each tool by (connection_id, tool_name) — that's the
         # unique constraint on the catalog table.

@@ -21,6 +21,7 @@ from uuid import UUID
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
+    from src.core.workflow_result import EncodedWorkflowResult
     from src.models.contracts.agents import ChatStreamChunk
     from src.models.orm.agent_runs import AgentRun
     from src.services.execution.queue_tracker import QueuePositionRefresher
@@ -254,9 +255,14 @@ class ConnectionManager:
                 await self._send_local(local_channel, payload)
                 await self._bridge_service_log(local_channel, payload)
 
+            from src.services.work_dispatch import POOL_WAKE_CHANNEL
+
             self._pubsub_listener = ResilientPubSubListener(
                 redis_url=settings.redis_url,
                 patterns=["bifrost:*"],
+                # Executor wake-ups are bare family names for the workers, not
+                # WebSocket frames; decoding them would only log a warning.
+                ignored_channels=frozenset({POOL_WAKE_CHANNEL}),
                 on_message=on_message,
             )
             await self._pubsub_listener.start()
@@ -286,22 +292,14 @@ manager = ConnectionManager()
 INLINE_EXECUTION_RESULT_MAX_BYTES = 64 * 1024
 
 
-def inline_execution_result(result: Any) -> dict[str, Any]:
-    """Return ``{"result": ...}`` when the stored form of ``result`` is small.
-
-    Uses the same JSON-safe conversion as the persisted execution row, so the
-    inline value matches what ``GET /api/executions/{id}`` returns. A ``None``
-    result is still included: the key's presence, not its value, tells the
-    subscriber the result is inline.
-    """
-    try:
-        # Browsers reject NaN/Infinity tokens; such results are read over HTTP.
-        encoded = json.dumps(result, default=str, allow_nan=False)
-    except ValueError:
+def inline_execution_result(result: EncodedWorkflowResult | None) -> dict[str, Any]:
+    """Include a small result in the terminal frame in its persisted form."""
+    if result is None:
+        return {"result": None}
+    # The encoder escapes non-ASCII characters, so length is the byte count.
+    if len(result.json_text) > INLINE_EXECUTION_RESULT_MAX_BYTES:
         return {}
-    if len(encoded.encode("utf-8")) > INLINE_EXECUTION_RESULT_MAX_BYTES:
-        return {}
-    return {"result": json.loads(encoded)}
+    return {"result": result.value}
 
 
 async def publish_execution_update(

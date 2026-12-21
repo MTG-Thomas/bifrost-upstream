@@ -92,7 +92,10 @@ PERMISSION_DOMAINS: dict[str, PermissionDomain] = {
             "needs Read and Write Privileged Access."
         ),
         who_should_hold="Platform admins. Others only through an admin-assigned role at a specific boundary; never the User base role. The Platform Operator role gets user support at Managed organizations, never Impersonate Users.",
-        verbs={"impersonate": "Impersonate Users"},
+        verbs={
+            "impersonate": "Impersonate Users",
+            "issueloginlinks": "Issue Login Links",
+        },
     ),
     "identityproviders": PermissionDomain(
         title="Identity Providers",
@@ -128,7 +131,7 @@ PERMISSION_DOMAINS: dict[str, PermissionDomain] = {
         title="Workspace Files",
         area="Data & Content",
         description="Raw `_repo/` workspace file content (apps/workflows/.bifrost source) and its module cache.",
-        who_should_hold="Platform admins at the Platform boundary, and running workflows through workflow permissions. Never ordinary users.",
+        who_should_hold="Platform admins, or a privileged role assigned at the Platform boundary.",
     ),
     "organizations": PermissionDomain(
         title="Organizations",
@@ -309,7 +312,7 @@ PERMISSION_DOMAINS: dict[str, PermissionDomain] = {
             "downloads artifacts other people created; Read and Write All "
             "writes artifacts into someone else's workspace."
         ),
-        who_should_hold="Members reach the artifacts they created. The All permissions: platform admins only; never the User base role or the Platform Operator role.",
+        who_should_hold="Members reach the artifacts they created. The All permissions: platform admins, or a privileged role. Never the User base role or the Platform Operator role.",
         private=True,
     ),
     "home": PermissionDomain(
@@ -333,6 +336,12 @@ PERMISSION_DOMAINS: dict[str, PermissionDomain] = {
         ),
         who_should_hold="Members see the jobs they started. The All permissions: platform admins, or an admin-assigned role at a specific boundary; never the User base role.",
         private=True,
+    ),
+    "workloadidentities": PermissionDomain(
+        title="Workload Identities",
+        area="Platform",
+        description="Approve mounted workload JWTs, their OAuth token destinations, and eligible connections.",
+        who_should_hold="Platform administrators and trusted credential administrators.",
     ),
     "settings": PermissionDomain(
         title="Settings",
@@ -373,7 +382,7 @@ PERMISSION_DOMAINS: dict[str, PermissionDomain] = {
             "using the general AI SDK."
         ),
         who_should_hold="Members who may use their own Chat conversations. Others only through an admin-assigned role at a specific boundary.",
-        verbs={"execute": "Use Chat"},
+        verbs={"execute": "Use Chat", "schedule": "Schedule Personal Chats"},
     ),
     "secrets": PermissionDomain(
         title="Secret Values",
@@ -413,10 +422,10 @@ PERMISSION_DOMAINS: dict[str, PermissionDomain] = {
             "dependency-usage lookups, git-sync export/import, background job/"
             "schedule administration, the GitHub app connection, platform-wide "
             "notifications/websocket channels, bulk OAuth-token maintenance, and "
-            "the org-scoped external-service registry (registered per org, but "
-            "administered platform-admin-only today)."
+            "the external-service registry (registered per organization and "
+            "administered at the Platform boundary)."
         ),
-        who_should_hold="Platform admins only.",
+        who_should_hold="Platform admins, or a privileged role assigned at the Platform boundary.",
     ),
 }
 
@@ -512,6 +521,7 @@ PRIVILEGED_PERMISSIONS: frozenset[str] = frozenset(
     {
         "users.readwrite",
         "users.impersonate",
+        "users.issueloginlinks",
         "userlifecycle.readwrite",
         "privilegedaccess.readwrite",
         "roles.readwrite",
@@ -521,6 +531,7 @@ PRIVILEGED_PERMISSIONS: frozenset[str] = frozenset(
         "configs.readwrite",
         "integrations.readwrite",
         "settings.readwrite",
+        "workloadidentities.readwrite",
         "platform.read",
         "platform.readwrite",
         "repository.read",

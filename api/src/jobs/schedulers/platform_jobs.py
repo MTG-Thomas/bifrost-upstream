@@ -7,7 +7,6 @@ import logging
 import os
 import signal
 import socket
-import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,7 +16,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, or_, select, text
 
 from shared.app_build_errors import APP_BUILD_JOB_TYPES, app_build_memory_message
+from shared.process_credentials import exec_with_credentials
 from src.core.database import get_db_context
+from src.core.log_safety import HandledErrorEvent, report_handled_error
 from src.jobs.platform.catalog import get_platform_job_metadata
 from src.models.orm.platform_jobs import PlatformJob
 from src.services.execution.memory_monitor import get_cgroup_memory
@@ -73,7 +74,7 @@ async def recover_expired_platform_jobs() -> tuple[int, int]:
                 await db.execute(
                     select(PlatformJob)
                     .where(
-                        PlatformJob.execution_backend == "local",
+                        PlatformJob.execution_backend.in_(("local", "trusted")),
                         PlatformJob.status.in_(("running", "cancel_requested")),
                         or_(
                             PlatformJob.lease_expires_at.is_(None),
@@ -204,21 +205,23 @@ async def claim_platform_job(
     A local job is claimed only when its memory requirement fits
     ``fits_bytes``, the claiming executor's free budget
     (src.services.memory_requests); it waits otherwise.
+    A trusted job also needs to fit below its hard stop threshold when the
+    API container has reported a finite memory limit.
 
     An isolated job (``backend="kubernetes"``) is claimed for a pod in the
     ``isolated`` namespace while fewer than its maximum run, and records the
     pod's memory request and limit. One no pod can hold is left queued for
     the unfit sweep to fail visibly.
     """
-    if backend == "local" and fits_bytes is None:
-        raise ValueError("A local platform-job claim needs the executor's free budget")
+    if backend in ("local", "trusted") and fits_bytes is None:
+        raise ValueError("A subprocess platform-job claim needs the executor's free budget")
     if (backend == "kubernetes") != (isolated is not None):
         raise ValueError("An isolated platform-job claim, and only one, needs its pods")
     updated: list[PlatformJob] = []
     async with get_db_context() as db:
         from src.worker.remote.fencing import fence_remote_owner
 
-        if not await fence_remote_owner(db):
+        if not await fence_remote_owner(db, claiming=True):
             return None
         candidate_ids = (
             (
@@ -262,6 +265,11 @@ async def claim_platform_job(
                 job.completed_at = _now()
                 job.revision += 1
                 updated.append(job)
+                continue
+            if metadata.policy.execution_class == "trusted" and backend == "local":
+                job.execution_backend = "trusted"
+                continue
+            if backend == "trusted" and metadata.policy.execution_class != "trusted":
                 continue
             # An isolated pod's memory, by the worker sizing rule.
             pod_memory: tuple[int, int] | None = None
@@ -338,12 +346,21 @@ async def claim_platform_job(
                 ).scalar_one()
                 if remote_running_count >= isolated.max_pods:
                     continue
-            elif fits_bytes is not None and job.memory_required_bytes > fits_bytes:
-                if job.phase != WAITING_FOR_MEMORY:
-                    job.phase = WAITING_FOR_MEMORY
-                    job.revision += 1
-                    updated.append(job)
-                continue
+            elif fits_bytes is not None:
+                fits = job.memory_required_bytes <= fits_bytes
+                if fits and backend == "trusted" and memory_sample is not None:
+                    current_memory, memory_limit = memory_sample
+                    if current_memory >= 0:
+                        fits = not _memory_exceeds_hard_limit(
+                            metadata.policy.hard_memory_ratio,
+                            (current_memory + job.memory_required_bytes, memory_limit),
+                        )
+                if not fits:
+                    if job.phase != WAITING_FOR_MEMORY:
+                        job.phase = WAITING_FOR_MEMORY
+                        job.revision += 1
+                        updated.append(job)
+                    continue
 
             now = _now()
             token = uuid4()
@@ -483,12 +500,13 @@ class _LocalPlatformJobExecutionBackend:
     """The scheduler's existing local subprocess runner behavior."""
 
     async def spawn(self, claim: ClaimedPlatformJob) -> PlatformJobProcess:
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
+        # Build steps in the runner execute author code with its UID:
+        # credentials travel on a private pipe to a non-dumpable runner.
+        process = await exec_with_credentials(
             "src.jobs.platform.runner",
             str(claim.id),
             str(claim.lease_token),
+            volunteer_for_oom_kill=True,
             start_new_session=True,
         )
         return _LocalPlatformJobProcess(process)
@@ -665,10 +683,9 @@ async def run_claimed_platform_job(
                 error_message="Platform-job runner stopped during scheduler shutdown.",
                 memory_sample=last_memory_sample,
             )
-        except Exception:
-            logger.exception(
-                "Failed to release platform job after worker shutdown",
-                extra={"job_id": str(claim.id)},
+        except Exception as exc:
+            report_handled_error(
+                logger, HandledErrorEvent.PLATFORM_JOB_SHUTDOWN_RELEASE_FAILED, exc, job_id=claim.id,
             )
         raise
     except Exception:

@@ -58,9 +58,9 @@ def gen_python_sdk_signatures() -> str:
     lines.append("> Regenerate: `python api/scripts/skill-truth/generate.py`. CI enforces freshness.\n")
 
     sdk_modules = [
-        "agents", "ai", "artifacts", "config", "events", "executions",
+        "agents", "ai", "artifacts", "config", "connections", "events", "executions",
         "files", "forms", "integrations", "knowledge", "organizations",
-        "roles", "tables", "users", "workflows",
+        "reports", "roles", "tables", "threads", "users", "workflows",
     ]
     for mod_name in sorted(sdk_modules):
         try:

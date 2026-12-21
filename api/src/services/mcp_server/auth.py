@@ -16,6 +16,7 @@ access token for MCP requests.
 import hashlib
 import logging
 from datetime import datetime, timezone
+from uuid import UUID
 from typing import Any
 
 from mcp.server.auth.provider import AccessToken
@@ -505,18 +506,13 @@ class BifrostAuthProvider:
         try:
             async with get_db_context() as db:
                 config = await get_mcp_config_cached(db)
-            logger.info(
-                f"MCP access check: config loaded - enabled={config.enabled if config else 'N/A'}"
-            )
-        except Exception as e:
-            logger.warning(f"MCP access check: Failed to get config: {e}")
-            config = None
-
-        if config is not None and not config.enabled:
-            logger.info("MCP access check: External MCP access is disabled")
+        except Exception:
+            logger.warning("MCP access check could not load configuration")
             return False
 
-        return True
+        if not config.enabled:
+            logger.info("MCP access check: External MCP access is disabled")
+        return config.enabled
 
     async def verify_token(self, token: str) -> Any:
         """
@@ -671,19 +667,12 @@ class BifrostAuthProvider:
             return []
 
         try:
-            from sqlalchemy import select
-
+            from shared.role_membership import direct_role_memberships
             from src.core.database import get_db_context
-            from src.models.orm.users import Role, UserRole
 
             async with get_db_context() as db:
-                # Single query joining UserRole to Role to get role names
-                result = await db.execute(
-                    select(Role.name)
-                    .join(UserRole, UserRole.role_id == Role.id)
-                    .where(UserRole.user_id == user_id)
-                )
-                return list(result.scalars().all())
+                _, role_names = await direct_role_memberships(db, UUID(user_id))
+                return role_names
 
         except Exception as e:
             logger.warning(f"Failed to fetch user roles: {e}")

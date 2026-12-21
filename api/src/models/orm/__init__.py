@@ -7,13 +7,18 @@ These models define the database schema and relationships.
 For API schemas (Create/Update/Public), see schemas.py
 """
 
+from src.models.orm.agent_intake import AgentConversationAddress, AgentIntakeReceipt, ThreadMessageReceipt
+from src.models.orm.thread_grants import ThreadGrant
 from src.models.orm.agent_prompt_history import AgentPromptHistory
 from src.models.orm.oauth_clients import OAuthClientRegistration
 from src.models.orm.agent_run_flag_conversations import AgentRunFlagConversation
 from src.models.orm.agent_run_verdict_history import AgentRunVerdictHistory
+from src.models.orm.chat_routines import ChatRoutine
+from src.models.orm.chat_spaces import ChatSpace
+from src.models.orm.chat_work_preferences import UserChatWorkPreference
 from src.models.orm.agent_runs import AgentRun, AgentRunStep
 from src.models.orm.summary_backfill_job import SummaryBackfillJob
-from src.models.orm.agents import Agent, AgentDelegation, AgentRole, AgentTool, Conversation, Message, MessageAttachment
+from src.models.orm.agents import Agent, AgentDelegation, AgentRole, AgentTool, Conversation, ConversationToolInvocation, Message, MessageAttachment
 from src.models.orm.ai_usage import AIModelPricing, AIUsage
 from src.models.orm.ai_models import AIEmbeddingConfig, AIModelAssignment, AIModelCatalog, AIModelProfile, AIProviderConnection
 from src.models.orm.app_embed_secrets import AppEmbedSecret
@@ -34,10 +39,12 @@ from src.models.orm.form_embed_secrets import FormEmbedSecret
 from src.models.orm.form_publications import FormPublication
 from src.models.orm.federated_credentials import FederatedCredential
 from src.models.orm.human_sessions import HumanAuthSession
+from src.models.orm.magic_login import MagicLoginLink
 from src.models.orm.app_roles import AppRole
 from src.models.orm.applications import Application
 from src.models.orm.audit import AuditLog
 from src.models.orm.audit_archive import AuditArchiveSegment
+from src.models.orm.payload_archive import PayloadArchiveSegment
 from src.models.orm.authz import AuthzProtocolState, AuthzVersion
 from src.models.orm.base import Base
 from src.models.orm.branding import GlobalBranding
@@ -92,9 +99,24 @@ from src.models.orm.file_metadata import FileMetadata, FilePolicy
 from src.models.orm.policy_rule import PolicyRule
 from src.models.orm.product_updates import ProductUpdateReceipt
 from src.models.orm.services import ServiceAttempt, ServiceDefinition, ServiceLog
+from src.models.orm.specialist_threads import SpecialistThread
 from src.models.orm.worker_metric import WorkerMetric
+from src.models.orm.usage_metering import (
+    FileStorageDaily,
+    ResourceActivityActorDaily,
+    ResourceActivityDaily,
+    TableStorageDaily,
+    UsageMeteringFlushReceipt,
+)
 
 __all__ = [
+    "AgentConversationAddress",
+    "AgentIntakeReceipt",
+    "ThreadMessageReceipt",
+    "ThreadGrant",
+    "ChatRoutine",
+    "ChatSpace",
+    "UserChatWorkPreference",
     "OAuthClientRegistration",
     "HomeCollection",
     "HomeResourcePreference",
@@ -148,6 +170,7 @@ __all__ = [
     "IdentityProviderUser",
     "OrganizationDomain",
     "HumanAuthSession",
+    "MagicLoginLink",
     "ProductUpdateReceipt",
     # Agent Runs
     "AgentRun",
@@ -162,8 +185,10 @@ __all__ = [
     "AgentDelegation",
     "AgentRole",
     "Conversation",
+    "ConversationToolInvocation",
     "Message",
     "MessageAttachment",
+    "SpecialistThread",
     # AI Usage
     "AIModelPricing",
     "AIUsage",
@@ -208,6 +233,7 @@ __all__ = [
     # Audit
     "AuditLog",
     "AuditArchiveSegment",
+    "PayloadArchiveSegment",
     # MFA
     "UserMFAMethod",
     "MFARecoveryCode",
@@ -230,6 +256,11 @@ __all__ = [
     "PolicyRule",
     # Worker Metrics
     "WorkerMetric",
+    "ResourceActivityDaily",
+    "ResourceActivityActorDaily",
+    "UsageMeteringFlushReceipt",
+    "TableStorageDaily",
+    "FileStorageDaily",
     # Events
     "EventSource",
     "WebhookSource",

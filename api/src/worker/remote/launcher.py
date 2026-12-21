@@ -11,23 +11,31 @@ import json
 import logging
 import os
 import signal
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 from uuid import UUID, uuid4
 
+from websockets.exceptions import ConnectionClosed
+
+from shared.process_credentials import exec_with_credentials
 from shared.version import get_version
 from src.services.execution.cpu_sampler import CPUSampler, get_clock_ticks
-from src.services.execution.memory_monitor import effective_memory_sample, memory_pressure_ratio
+from src.services.execution.memory_monitor import (
+    effective_memory_sample,
+    memory_pressure_ratio,
+    memory_stop_growth_bytes,
+)
 from src.services.execution.template_process import TemplateProcess
 from src.worker.remote.control_connection import connect_control, load_control_headers
 from src.worker.remote.identity import LauncherIdentity, load_launcher_identity
 from src.worker.remote.protocol import (
     CREDENTIAL_PROTOCOL,
+    STATIC_INCARNATION_LOST_CLOSE,
     EXECUTION_HANDLERS,
     SUMMARY_CLAIM_PROTOCOL,
+    WORKER_DRAIN_GRACE_SECONDS,
     ControlEnvelope,
     FragmentAssembler,
     Hello,
@@ -38,7 +46,10 @@ from src.worker.remote.protocol import (
 )
 
 logger = logging.getLogger(__name__)
-LAUNCHER_DRAIN_GRACE_SECONDS = 300.0
+
+
+class StaticIncarnationLost(ConnectionError):
+    """The API has finalized heartbeat loss for this static incarnation."""
 
 
 async def _next_control_frame(
@@ -143,6 +154,9 @@ class Child:
     timeout: float
     service: dict[str, Any] | None = None
     memory_kill_growth_bytes: int = 0
+    # Whether this child was the launcher's only outstanding workload when it
+    # was stopped for memory. Only then does its run learn the full budget.
+    memory_stop_sole_workload: bool | None = None
     grace: float = 5
     rss_start: int = 0
     rss_peak: int = 0
@@ -274,6 +288,26 @@ class Launcher:
             asyncio.create_task(self.socket.close(code=1011, reason="Launcher supervision failed"))
 
     async def start(self) -> None:
+        # Requirements and template startup can outlast an owner lease.
+        setup = asyncio.create_task(self._start_templates())
+        try:
+            while not setup.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(setup), timeout=5)
+                except TimeoutError:
+                    current, limit = effective_memory_sample()
+                    with contextlib.suppress(ConnectionError):
+                        await self.send({
+                            "event": "sample", "current": current, "limit": limit,
+                            "pressure_ratio": memory_pressure_ratio(), "runs": {},
+                        })
+            await setup
+        finally:
+            if not setup.done():
+                setup.cancel()
+                await asyncio.gather(setup, return_exceptions=True)
+
+    async def _start_templates(self) -> None:
         # This existing helper owns requirements IO and exits before ready.
         result = await self.helper("src.services.execution.requirements_setup_helper")
         self.requirements = result
@@ -324,7 +358,17 @@ class Launcher:
             "handlers": EXECUTION_HANDLERS,
             "summary_claim_protocol": SUMMARY_CLAIM_PROTOCOL,
         }, separators=(",", ":")))
-        welcome = json.loads(await self.socket.recv())
+        try:
+            raw_welcome = await self.socket.recv()
+        except ConnectionClosed as exc:
+            if (
+                self.identity.form == "static"
+                and exc.rcvd is not None
+                and exc.rcvd.code == STATIC_INCARNATION_LOST_CLOSE
+            ):
+                raise StaticIncarnationLost from exc
+            raise
+        welcome = json.loads(raw_welcome)
         if welcome.get("event") != "welcome" or not isinstance(welcome.get("session_generation"), int):
             raise RuntimeError("remote host refused launcher session")
         self.session_generation = welcome["session_generation"]
@@ -371,9 +415,10 @@ class Launcher:
         }
 
     async def helper(self, module: str, *args: str) -> dict[str, Any]:
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", module, *args,
-            stdout=asyncio.subprocess.PIPE, start_new_session=True,
+        # Credentials travel on a private pipe, never in an exec-time
+        # environment that same-UID workflow children could read.
+        process = await exec_with_credentials(
+            module, *args, stdout=asyncio.subprocess.PIPE, start_new_session=True,
         )
         try:
             stdout, _ = await process.communicate()
@@ -463,9 +508,10 @@ class Launcher:
                     raise ValueError("Duplicate route")
                 if generation != self.session_generation:
                     return
-                process = await asyncio.create_subprocess_exec(
-                    sys.executable, "-m", "src.jobs.platform.runner",
-                    payload["job_id"], payload["lease_token"], start_new_session=True,
+                process = await exec_with_credentials(
+                    "src.jobs.platform.runner",
+                    payload["job_id"], payload["lease_token"],
+                    volunteer_for_oom_kill=True, start_new_session=True,
                 )
                 self.jobs[route_id] = process
                 self.job_claims[route_id] = {
@@ -607,6 +653,11 @@ class Launcher:
             result = child.result.get_nowait()
         except (EOFError, OSError):
             result = self.failure(child, "ProcessCrashError", "Child exited without a result")
+        except Exception as exc:
+            logger.warning("Child result decoding failed for route %s with %s", route_id, type(exc).__name__)
+            result = self.failure(
+                child, "SerializationError", "SerializationError: The worker result could not be decoded."
+            )
         self.task(self.finish(child, result))
 
     @staticmethod
@@ -646,8 +697,10 @@ class Launcher:
             metrics["peak_memory_growth_bytes"] = max(metrics.get("peak_memory_growth_bytes") or 0,
                                                        child.growth_peak)
             if child.terminal_reason is not None and child.terminal_reason[0] == "MemoryLimitExceeded":
-                metrics["peak_memory_growth_bytes"] = max(
-                    metrics["peak_memory_growth_bytes"], child.memory_kill_growth_bytes or 0,
+                metrics["peak_memory_growth_bytes"] = memory_stop_growth_bytes(
+                    metrics["peak_memory_growth_bytes"],
+                    sole_workload=child.memory_stop_sole_workload is True,
+                    budget_growth_bytes=child.memory_kill_growth_bytes,
                 )
             metrics["peak_process_rss_bytes"] = max(metrics.get("peak_process_rss_bytes") or 0,
                                                      child.rss_peak)
@@ -668,11 +721,11 @@ class Launcher:
                 {"event": "result", "route_id": child.route_id, "result": result},
                 inventory=inventory,
             )
-        except PayloadSerializationError:
+        except PayloadSerializationError as exc:
             logger.warning("Execution result could not be serialized; sending a failed result")
             await self.send_terminal(
                 {"event": "result", "route_id": child.route_id,
-                 "result": self.failure(child, "SerializationError", "Execution result could not be serialized")},
+                 "result": self.failure(child, "SerializationError", str(exc))},
                 inventory=inventory,
             )
 
@@ -682,6 +735,8 @@ class Launcher:
         if child is None or child.stopping:
             return
         child.stopping = True
+        if error_type == "MemoryLimitExceeded" and child.memory_stop_sole_workload is None:
+            child.memory_stop_sole_workload = self._only_outstanding_workload(child)
         if child.service is None or error_type == "MemoryLimitExceeded":
             child.terminal_reason = (error_type, error)
         with contextlib.suppress(ProcessLookupError):
@@ -733,6 +788,11 @@ class Launcher:
                     continue
                 reason = None
                 if child.timeout and time.monotonic() - child.started > child.timeout:
+                    logger.warning(
+                        "Execution deadline reached for route %s (PID=%s, timeout=%ss)",
+                        child.route_id, child.pid, child.timeout,
+                        extra={"execution_id": child.execution_id},
+                    )
                     reason = ("TimeoutError", "Execution timed out")
                 if reason:
                     # Once observed, a deadline/resource violation owns the
@@ -756,6 +816,10 @@ class Launcher:
             tick += 1
             await asyncio.sleep(.25)
 
+    def _only_outstanding_workload(self, child: Child) -> bool:
+        """Mirror the canonical pool: no other child or job shares the budget."""
+        return not self.jobs and all(other is child for other in self.children.values())
+
     def stop_largest_when_dangerous(
         self, current: int, limit: int, *, dangerous: bool | None = None
     ) -> None:
@@ -770,6 +834,7 @@ class Launcher:
             return
         child = max(candidates, key=lambda item: item.current_growth)
         reason = ("MemoryLimitExceeded", "Runner memory pressure")
+        child.memory_stop_sole_workload = self._only_outstanding_workload(child)
         child.terminal_reason = reason
         self.task(self.terminate(child.route_id, *reason, grace=0))
 
@@ -792,7 +857,7 @@ class Launcher:
         """Ask the API to drain and retain physical children for its grace."""
         with contextlib.suppress(ConnectionError):
             await self.send({"event": "draining"})
-        deadline = time.monotonic() + LAUNCHER_DRAIN_GRACE_SECONDS
+        deadline = time.monotonic() + WORKER_DRAIN_GRACE_SECONDS
         # A child leaves ``children`` before its terminal result is ACKed.
         # Do not cancel that replay task merely because the process itself
         # exited; the canonical owner must persist the terminal outcome.
@@ -806,13 +871,14 @@ async def run_launcher(
     on_stop: Callable[[], None] | None = None,
 ) -> int:
     """Keep optional private networking alive through physical worker drain."""
-    from src.core.storage import close_shared_storage_clients
+    from src.core.storage import close_shared_storage_clients, share_storage_clients
     from src.core.telemetry import init_telemetry, shutdown_telemetry
     from src.worker.network import worker_network
 
     # Operator telemetry for the launcher process (spans, run metrics).
     # No-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
     init_telemetry(role="worker")
+    share_storage_clients()
     try:
         async with worker_network():
             return await _run_launcher(on_ready=on_ready, on_stop=on_stop)
@@ -862,19 +928,7 @@ async def _run_launcher(
                         await candidate.hello({})
                         launcher = candidate
                         try:
-                            setup = asyncio.create_task(candidate.start())
-                            while not setup.done():
-                                try:
-                                    await asyncio.wait_for(asyncio.shield(setup), timeout=5)
-                                except TimeoutError:
-                                    current, limit = effective_memory_sample()
-                                    with contextlib.suppress(ConnectionError):
-                                        await candidate.send({
-                                            "event": "sample", "current": current,
-                                            "limit": limit,
-                                            "pressure_ratio": memory_pressure_ratio(), "runs": {},
-                                        })
-                            await asyncio.gather(setup)
+                            await candidate.start()
                         except Exception:
                             # Initialization is not a transport failure. Exit so
                             # the provider can replace this failed physical worker.
@@ -893,6 +947,14 @@ async def _run_launcher(
                     )
                     if stopping.is_set() and drain_task is not None and drain_task.done():
                         break
+            except StaticIncarnationLost:
+                if stopping.is_set():
+                    break
+                logger.warning("Static worker incarnation lost; enrolling a fresh worker")
+                if launcher is not None:
+                    await launcher.stop()
+                launcher = candidate = None
+                identity = LauncherIdentity.from_environment(os.environ)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

@@ -280,10 +280,10 @@ async def test_detaching_stops_waiting_without_terminating_the_child(announce) -
 
 
 async def test_a_detached_session_detaches_its_agent_waits() -> None:
-    bridge = Bridge(Mock(), {"current": 1, "limit": 100, "requirements": {}, "hostname": "runner"}, LEASE)
+    bridge = Bridge(Mock(close=AsyncMock()), {"current": 1, "limit": 100, "requirements": {}, "hostname": "runner"}, LEASE)
     bridge.agents = Mock()
     never = asyncio.Event()
-    worker = Mock(request_stop=Mock(), run=AsyncMock(side_effect=never.wait))
+    worker = Mock(request_stop=Mock(), run=AsyncMock(side_effect=never.wait), admission=None, detach_supervisors=AsyncMock())
 
     with patch("src.worker.remote.host.release_remote_owner", new_callable=AsyncMock):
         session = RemoteSession(bridge, worker, LEASE, owned_until=0.0)
@@ -541,6 +541,8 @@ async def test_a_reconnected_launcher_gets_no_work_until_its_inventory_is_reconc
     launcher = Launcher()
     bridge = _bridge()
     executor = ApiExecutor(bridge, LEASE.worker_id)
+    # This executor had already finished startup before the socket dropped.
+    executor._boot_packages_current = True
     executor.admission = Admission(
         budget_bytes=512 * MIB, under_pressure=executor._under_pressure,
         running_workflow_ids=set, workflow_growth=dict, claims_open=executor._claims_open,
@@ -562,6 +564,7 @@ async def test_a_reconnected_launcher_gets_no_work_until_its_inventory_is_reconc
     claim_next_mock = AsyncMock(side_effect=claim_next)
     monkeypatch.setattr("src.worker.pool_main.claim_next", claim_next_mock)
     await bridge.reconciliation_complete()
+    assert executor._claims_open()
 
     bridge.replace_socket(Mock(send_text=AsyncMock()), LEASE)
     assert await executor._claim_and_start() is None

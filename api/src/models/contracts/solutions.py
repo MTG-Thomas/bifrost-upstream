@@ -15,6 +15,9 @@ from src.models.contracts.applications import (
     ApplicationSdkUpdateSkipped,
 )
 
+GitTracking = Literal["ref", "branch", "latest_release"]
+GitAutoDeploy = Literal["off", "webhook", "15m", "hourly", "6h", "daily"]
+
 SolutionScope = Literal["org", "global"]
 
 
@@ -39,6 +42,9 @@ class SolutionBase(BaseModel):
     git_repo_url: str | None = None
     repo_subpath: str | None = None
     git_ref: str | None = None
+    git_tracking: GitTracking = Field(default_factory=lambda: "ref")
+    git_auto_deploy: GitAutoDeploy = Field(default_factory=lambda: "off")
+    git_source_id: UUID | None = None
 
     @computed_field(alias="global_repo_access", description="Deprecated: use allow_outbound_access.")
     @property
@@ -93,6 +99,8 @@ class SolutionUpdate(BaseModel):
     git_source_id: UUID | None = None
     repo_subpath: str | None = None
     git_ref: str | None = None
+    git_tracking: GitTracking = Field(default_factory=lambda: "ref")
+    git_auto_deploy: GitAutoDeploy = Field(default_factory=lambda: "off")
 
 
 class SolutionReadmeUpdate(BaseModel):
@@ -180,6 +188,31 @@ class WorkspaceBundleItem(BaseModel):
     diff: list[WorkspaceBundleDiffLine] = Field(default_factory=list)
 
 
+class SolutionConnectionFieldPreview(BaseModel):
+    """One non-secret resolved field shown during Solution setup."""
+
+    key: str
+    label: str
+    managed: bool
+    source: Literal["override", "mapping", "personal", "missing"]
+
+
+class SolutionConnectionRequirementPreview(BaseModel):
+    """Read-only readiness comparison for one portable connection declaration."""
+
+    name: str
+    kind: Literal["integration", "mcp_server"]
+    app_ids: list[str] = Field(default_factory=list)
+    exists: bool
+    template_matches: bool
+    fields: list[SolutionConnectionFieldPreview] = Field(default_factory=list)
+    # Requested by the portable definition; no granted/user-specific scopes
+    # are exposed here. The list is shown for Integrations and MCP servers.
+    requested_scopes: list[str] = Field(default_factory=list)
+    template_issues: list[str] = Field(default_factory=list)
+    needs_admin_setup: bool
+
+
 class WorkspaceBundlePreview(BaseModel):
     """A deterministic, staged workspace-bundle import preview."""
 
@@ -189,6 +222,9 @@ class WorkspaceBundlePreview(BaseModel):
     items: list[WorkspaceBundleItem]
     # Declared keys and whether input is needed; values and defaults stay private.
     config_schemas: list[dict[str, Any]] = Field(default_factory=list)
+    connection_requirements: list[SolutionConnectionRequirementPreview] = Field(
+        default_factory=list
+    )
     source_kind: Literal["zip", "repo"] = "zip"
     repo_url: str | None = None
     git_ref: str | None = None
@@ -275,6 +311,10 @@ class Solution(BaseModel):
     # the git ref (branch/tag) it tracks. Both None => repo root / default branch.
     repo_subpath: str | None = None
     git_ref: str | None = None
+    git_tracking: GitTracking = "ref"
+    git_auto_deploy: GitAutoDeploy = "off"
+    git_deployed_sha: str | None = None
+    git_last_checked_at: datetime | None = None
     # Version bookkeeping (Task 20): the deployed bundle's declared version and
     # what the last version-changing deploy replaced. Deploy-recorded, not
     # caller-settable — version rides in the BUNDLE (descriptor), not a request.
@@ -489,6 +529,8 @@ class SolutionRepoPreviewRequest(BaseModel):
     git_source_id: UUID | None = None
     repo_subpath: str | None = None
     git_ref: str | None = None
+    git_tracking: GitTracking = Field(default_factory=lambda: "ref")
+    git_auto_deploy: GitAutoDeploy = Field(default_factory=lambda: "off")
     # Install kind for install-from-repo, per the unified --org standard:
     # absent => the caller's own org (HOME); explicit null => global; a UUID =>
     # that org. The descriptor no longer carries scope.
@@ -554,6 +596,18 @@ class SolutionExistingInstall(BaseModel):
     version: str | None = None
 
 
+class SolutionPermissionChange(BaseModel):
+    id: str
+    description: str
+
+
+class SolutionMissingPermission(BaseModel):
+    id: str
+    name: str
+    scope: str
+    changes: list[SolutionPermissionChange]
+
+
 class SolutionInstallPreview(BaseModel):
     """Parse-only preview of a Solution install zip — what it would create + its
     declared configs. Nothing is persisted by the preview endpoint.
@@ -580,10 +634,14 @@ class SolutionInstallPreview(BaseModel):
     # Each: {integration_name, template, position}. Secret-scrubbed skeletons
     # (no client_id/secret). Declared from integrations.get("X") refs.
     connection_schemas: list[dict[str, Any]] = Field(default_factory=list)
+    connection_requirements: list[SolutionConnectionRequirementPreview] = Field(
+        default_factory=list
+    )
     existing_install: SolutionExistingInstall | None = None
     diff: SolutionUpgradeDiff | None = None
     requires_password: bool = False
     # Long-form README markdown read from the zip's repo-root README.md (Task 6).
+    missing_permissions: list[SolutionMissingPermission] = Field(default_factory=list)
     readme: str | None = None
 
 
@@ -796,6 +854,10 @@ class SolutionSetupItem(BaseModel):
     # Connection-only meta (defaults for config items):
     has_oauth: bool = False  # template carried OAuth shape — WARN-ONLY, never gates
     connected: bool = False  # informational: a token/mapping resolves
+    connection_kind: Literal["integration", "mcp_server"] = "integration"
+    connection_fields: list[SolutionConnectionFieldPreview] = Field(default_factory=list)
+    template_issues: list[str] = Field(default_factory=list)
+    needs_admin_setup: bool = False
     # Workflow endpoint key-only meta:
     workflow_id: str | None = None
     workflow_name: str | None = None

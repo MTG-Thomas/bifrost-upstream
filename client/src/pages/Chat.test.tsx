@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { renderWithProviders } from "@/test-utils";
+import { Route, Routes, useLocation } from "react-router-dom";
+import { renderWithProviders, screen } from "@/test-utils";
 
 const paramsRef: { conversationId?: string } = {};
 const storeState = {
@@ -41,6 +42,9 @@ vi.mock("@/components/chat", () => ({
 		initialConversationId?: string;
 	}) => <div>{initialConversationId ?? "blank-chat"}</div>,
 }));
+vi.mock("@/components/chat/useChatSpaces", () => ({
+	ChatSpaceSelectionBoundary: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 import { Chat } from "./Chat";
 
@@ -51,6 +55,23 @@ beforeEach(() => {
 });
 
 describe("Chat page route state", () => {
+	it("resolves a saved task URL to the child thread and keeps the receipt anchor", async () => {
+		const target = "4609dc85-1e53-4f7a-ad01-a0fa2081be31";
+		function Destination() {
+			const location = useLocation();
+			return <output>{location.pathname + location.hash}</output>;
+		}
+		renderWithProviders(
+			<Routes>
+				<Route path="/chat/parent" element={<Chat />} />
+				<Route path="/chat/:id" element={<Destination />} />
+			</Routes>,
+			{ initialEntries: [`/chat/parent?work-preview=1&task=${target}#chat-message-receipt`] },
+		);
+		expect(await screen.findByText(`/chat/${target}#chat-message-receipt`)).toBeInTheDocument();
+		expect(storeState.setActiveConversation).not.toHaveBeenCalled();
+	});
+
 	it("sets active conversation when the route has an id", () => {
 		paramsRef.conversationId = "c-1";
 

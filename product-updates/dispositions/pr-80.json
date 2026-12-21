@@ -1,0 +1,13 @@
+{
+  "key": "pr:80",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Upstream sync: merges gobifrost/bifrost main (166 upstream commits) into the fork to clear the Sync Upstream 409 conflict. No fork-authored customer-facing behaviour change; upstream product entries are maintained upstream.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/80",
+      "https://github.com/MTG-Thomas/bifrost-upstream/issues/73"
+    ]
+  }
+}

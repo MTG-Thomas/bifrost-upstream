@@ -3,13 +3,13 @@
 # Multi-stage build for efficient image size
 
 # Use the same supported Node runtime for every App build surface.
-FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS node-toolchain
+FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS node-toolchain
 
 # =============================================================================
 # Stage 1: Builder
 # =============================================================================
 # Python security patch: interpreter denylist and patched bundled pip.
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS builder
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS builder
 
 WORKDIR /app
 
@@ -19,28 +19,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy dependency manifests and install.
-# We install from requirements.lock with --require-hashes so every transitive
-# dep is pinned by sha256, satisfying Scorecard's Pinned-Dependencies check.
-# pyproject.toml is the human-edited source; regen instructions are in
-# the header of requirements.lock.
-#
-# requirements.lock is the runtime-only closure: test/debug packages live
-# in requirements-dev.lock (installed by dev/CI images) and never ship in this
-# production image. See [project.optional-dependencies] in pyproject.toml
-# (issue #1379).
-#
-# We deliberately do NOT run `pip install --upgrade pip` first — Scorecard
-# flags unpinned `pip install <pkg>` invocations. The bundled pip already
-# supports --require-hashes (>= 8.0).
-COPY pyproject.toml requirements.lock ./
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+# Keep the installer outside /usr/local, which is copied to the runtime.
+COPY requirements-uv.lock ./
+RUN python -m pip install --no-cache-dir --require-hashes --no-deps --only-binary=:all: \
+    --target /opt/uv -r requirements-uv.lock
+
+# Install the hashed runtime dependencies with bytecode ready for startup.
+COPY requirements.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    UV_LINK_MODE=copy /opt/uv/bin/uv pip install --system --require-hashes --compile-bytecode \
+    -r requirements.lock
 
 # =============================================================================
 # Stage 2: Runtime
 # =============================================================================
 # Python security patch: interpreter denylist and patched bundled pip.
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 
 WORKDIR /app
 ARG BIFROST_VERSION=unknown
@@ -59,14 +53,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 
-# npm 10 also crashes in peer-set resolution on valid retained App sources.
-# Vendor a supported Node runtime, then install the verified npm resolver.
+# Use Node and npm from the same digest-pinned image for retained App builds.
 COPY --from=node-toolchain /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-toolchain /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
-COPY api/scripts/install-npm.sh /usr/local/bin/install-npm.sh
-RUN sh /usr/local/bin/install-npm.sh && rm /usr/local/bin/install-npm.sh
 
 # Copy installed packages from builder
 COPY --from=builder /usr/local/lib/python3.15/site-packages /usr/local/lib/python3.15/site-packages
@@ -147,6 +138,7 @@ COPY client/src/lib/app-sdk/provider.tsx \
      client/src/lib/app-sdk/brand-palette.ts \
      client/src/lib/app-sdk/bifrost-header.tsx \
      client/src/lib/app-sdk/errors.ts \
+     client/src/lib/app-sdk/connection-error.ts \
      client/src/lib/app-sdk/hosted-binding.tsx \
      client/src/lib/app-sdk/hosted-contract.ts \
      client/src/lib/app-sdk/hosted-loader.ts \

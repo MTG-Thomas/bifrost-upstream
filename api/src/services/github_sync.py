@@ -43,6 +43,7 @@ from src.models.contracts.github import (
 )
 from src.services.git_repo_manager import (
     GitRepoManager,
+    WorkspaceStorageChanged,
     hash_file,
     merge_in_progress,
 )
@@ -710,7 +711,7 @@ class GitHubSyncService:
         decisions = resolve_connect_items(
             record.items, strategy=request.strategy, decisions=request.decisions
         )
-        async with self.repo_manager.checkout(reset_local_state=True) as work_dir:
+        async with self.repo_manager.connection_checkout() as (work_dir, baseline):
             local = _connect_tree_hashes(work_dir)
             if _connect_tree_fingerprint(local) != record.local_fingerprint:
                 raise GitConnectPreviewStale("workspace changed after the connection preview")
@@ -782,6 +783,10 @@ class GitHubSyncService:
 
                 if progress_fn:
                     await progress_fn("Validating reconciled workspace")
+                # Building the replacement Git repository removes the local
+                # marker. Retain the witness from the downloaded source.
+                self.repo_manager._write_storage_baseline(work_dir, baseline)
+                await self.repo_manager.ensure_storage_unchanged(work_dir, self.branch)
                 plan = await self.prepare_desktop_sync(work_dir, repo, progress_fn=progress_fn)
                 return await self.apply_desktop_sync(
                     work_dir,
@@ -1318,7 +1323,8 @@ class GitHubSyncService:
         merge_sha = repo.head.commit.hexsha if repo.head.is_valid() else ""
         if progress_fn:
             await progress_fn("Validating entity import...")
-        configs_touched_before = self._resolver.configs_touched.copy()
+        config_scopes_touched_before = self._resolver.config_scopes_touched.copy()
+        table_policy_changes_before = self._resolver.table_policy_changes.copy()
         try:
             async with self.db.begin_nested() as validation:
                 _imported, entity_changes = await self._import_all_entities(
@@ -1331,7 +1337,8 @@ class GitHubSyncService:
                 pending_deletes = await self._resolver._resolve_deletions(work_dir=work_dir)
                 await validation.rollback()
         finally:
-            self._resolver.configs_touched = configs_touched_before
+            self._resolver.config_scopes_touched = config_scopes_touched_before
+            self._resolver.table_policy_changes = table_policy_changes_before
             self.db.expire_all()
         pending_removals = [change for change in pending_deletes if change.action != "keep"]
         if pending_removals and _manifest_is_empty(read_manifest_from_dir(work_dir / ".bifrost")):
@@ -1381,12 +1388,17 @@ class GitHubSyncService:
             )
 
         if plan.db_applied:
+            if not plan.checkpoint_id:
+                raise SyncError("Publication retry is missing its workspace checkpoint")
+            await self.repo_manager.verify_publication(work_dir, plan.checkpoint_id)
             entities_imported = 0
             all_entity_changes = list(plan.entity_changes)
         else:
             if progress_fn:
                 await progress_fn("Importing entities...")
             checkpoint_id = None
+            self._resolver.config_scopes_touched.clear()
+            self._resolver.table_policy_changes.clear()
             async with self.db.begin_nested():
                 entities_imported, entity_changes = await self._import_all_entities(
                     work_dir, progress_fn=progress_fn,
@@ -1425,6 +1437,8 @@ class GitHubSyncService:
                 if checkpoint_id:
                     await self.repo_manager.delete_workspace_checkpoint(checkpoint_id)
                 raise
+            await self._notify_imported_table_policies()
+            await self._invalidate_imported_configs()
             plan = plan.model_copy(update={"checkpoint_id": checkpoint_id})
 
         publication_plan = plan.model_copy(update={
@@ -1453,7 +1467,7 @@ class GitHubSyncService:
         try:
             if progress_fn:
                 await progress_fn("Syncing to storage...")
-            await self.repo_manager.sync_up(work_dir)
+            await self.repo_manager.sync_up(work_dir, publication_id=publication_plan.checkpoint_id)
 
             from src.core.module_cache import refresh_modules_from_directory
             await refresh_modules_from_directory(work_dir)
@@ -1461,19 +1475,15 @@ class GitHubSyncService:
             if progress_fn:
                 await progress_fn("Syncing app previews...")
             await self._sync_app_previews(work_dir)
-            if publication_plan.checkpoint_id:
-                await self.repo_manager.delete_workspace_checkpoint(
-                    publication_plan.checkpoint_id
-                )
         except Exception as error:
             from src.services.app_resource_limits import (
                 AppSourceCompilationError,
                 AppSourceLimitError,
             )
 
-            if isinstance(error, (AppSourceLimitError, AppSourceCompilationError)):
+            if isinstance(error, (AppSourceLimitError, AppSourceCompilationError, WorkspaceStorageChanged)):
                 logger.warning(
-                    "Workspace publication blocked by App source limits; source editing is required: %s",
+                    "Workspace publication needs operator action: %s",
                     error,
                 )
                 return SyncResult(
@@ -1499,6 +1509,12 @@ class GitHubSyncService:
                 retryable=True,
                 retry_plan=publication_plan,
             )
+
+        if publication_plan.checkpoint_id:
+            try:
+                await self.repo_manager.delete_publication(publication_plan.checkpoint_id)
+            except Exception:
+                logger.warning("Could not remove completed workspace publication checkpoint", exc_info=True)
 
         logger.info(
             "Sync complete: pushed=%d, imported=%d, sha=%s",
@@ -1530,13 +1546,19 @@ class GitHubSyncService:
 
         try:
             async with self.repo_manager.workspace() as work_dir:
-                await self.repo_manager.ensure_storage_unchanged(work_dir, self.branch)
                 if retry_plan and retry_plan.db_applied:
                     if not retry_plan.checkpoint_id:
                         raise SyncError("Publication retry is missing its workspace checkpoint")
+                    if any(work_dir.iterdir()):
+                        current_repo = await self._open_or_init(work_dir)
+                        current_sha = current_repo.head.commit.hexsha if current_repo.head.is_valid() else ""
+                        if current_sha != retry_plan.merge_sha or _workspace_fingerprint(work_dir) != retry_plan.workspace_fingerprint:
+                            raise WorkspacePlanStale("working tree changed since the publication failed")
                     await self.repo_manager.restore_workspace_checkpoint(
                         retry_plan.checkpoint_id, work_dir
                     )
+                else:
+                    await self.repo_manager.ensure_storage_unchanged(work_dir, self.branch)
                 repo = await self._open_or_init(work_dir)
                 plan = retry_plan or await self.prepare_desktop_sync(
                     work_dir, repo, progress_fn=_progress,
@@ -1796,6 +1818,21 @@ class GitHubSyncService:
         return []
 
 
+    async def _notify_imported_table_policies(self) -> None:
+        from src.core.pubsub import publish_policy_changed
+
+        for table_id in sorted(self._resolver.table_policy_changes):
+            await publish_policy_changed(table_id)
+        self._resolver.table_policy_changes.clear()
+
+    async def _invalidate_imported_configs(self) -> None:
+        """Invalidate workspace config reads after the import commits."""
+        from src.core.cache import invalidate_all_config
+
+        for org_id in self._resolver.config_scopes_touched:
+            await invalidate_all_config(org_id)
+        self._resolver.config_scopes_touched.clear()
+
     async def _import_all_entities(
         self,
         work_dir: Path,
@@ -2006,10 +2043,14 @@ class GitHubSyncService:
                 )
 
             # Import entities atomically with savepoint
+            self._resolver.config_scopes_touched.clear()
+            self._resolver.table_policy_changes.clear()
             async with self.db.begin_nested():
                 count, _changes = await self._import_all_entities(work_dir)
                 await self._update_file_index(work_dir)
             await self.db.commit()
+            await self._notify_imported_table_policies()
+            await self._invalidate_imported_configs()
 
             # Re-run indexers on all registered workflow files
             await self._reindex_registered_workflows(work_dir)

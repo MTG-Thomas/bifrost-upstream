@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import tempfile
@@ -20,6 +21,8 @@ from dataclasses import asdict, dataclass, field
 from collections.abc import Iterator
 from typing import Any, Mapping
 from uuid import UUID
+
+from src.core.workflow_result import SerializationError
 
 
 AUTH_DOMAIN = b"bifrost.remote-control.hello.v1\0"
@@ -38,16 +41,26 @@ MAX_CLOCK_SKEW_SECONDS = 60
 # refreshes them on the API's challenge. A hello without the field is 1, which
 # receives legacy runtime tokens.
 CREDENTIAL_PROTOCOL = 2
+# Private WebSocket close code for a matching static launcher whose runs
+# have already been finalized by heartbeat-loss recovery.
+STATIC_INCARNATION_LOST_CLOSE = 4001
 
 # Exact handler versions a physical launcher can execute. Older launchers
 # advertised no list and implemented only workflow and agent-run commands.
 LEGACY_EXECUTION_HANDLERS = (("workflow.execute", 1), ("agent.run", 1))
+ADDRESSED_AGENT_RUN_HANDLER = ("agent.run", 2)
+SCHEDULED_AGENT_RUN_HANDLER = ("agent.run", 3)
 EXECUTION_HANDLERS = (
     *LEGACY_EXECUTION_HANDLERS,
     # Version 2 is lane-aware. Fast Path dispatches use it so an executor
     # running a pre-lane build (which only advertises version 1) can never
     # claim reserved work during a rolling upgrade.
     ("workflow.execute", 2),
+    # An addressed dispatch needs transcript admission and sequence gating.
+    # Older executors can continue claiming the existing agent.run format.
+    ADDRESSED_AGENT_RUN_HANDLER,
+    # A scheduled turn must check owner, routine revision and organization policy.
+    SCHEDULED_AGENT_RUN_HANDLER,
     ("agent.summarize", 1),
     ("agent.summarize_backfill", 1),
 )
@@ -55,7 +68,17 @@ SUMMARY_CLAIM_PROTOCOL = 1
 # Shared execution and capacity policy: live summaries never wait behind a
 # backfill, and adding physical workers adds one slot for each handler.
 HANDLER_CONCURRENCY_LIMITS = (("agent.summarize", 1), ("agent.summarize_backfill", 1))
-WORKER_DRAIN_GRACE_SECONDS = 300
+
+
+def worker_drain_grace_seconds() -> int:
+    """Physical stops only. Planned rotation has no additional deadline."""
+    seconds = int(os.environ.get("BIFROST_WORKER_DRAIN_GRACE_SECONDS", "300"))
+    if seconds < 1:
+        raise ValueError("BIFROST_WORKER_DRAIN_GRACE_SECONDS must be positive")
+    return seconds
+
+
+WORKER_DRAIN_GRACE_SECONDS = worker_drain_grace_seconds()
 
 
 def hello_execution_handlers(frame: Mapping[str, Any]) -> tuple[tuple[str, int], ...]:
@@ -84,7 +107,7 @@ def hello_execution_handlers(frame: Mapping[str, Any]) -> tuple[tuple[str, int],
         pair for pair in EXECUTION_HANDLERS if pair in pairs
         and (
             pair in LEGACY_EXECUTION_HANDLERS
-            or pair == ("workflow.execute", 2)
+            or pair in {("workflow.execute", 2), ADDRESSED_AGENT_RUN_HANDLER, SCHEDULED_AGENT_RUN_HANDLER}
             or summary_protocol == SUMMARY_CLAIM_PROTOCOL
         )
     )
@@ -220,12 +243,37 @@ class ControlEnvelope:
     def _encode(self) -> str:
         # Payloads follow execution-result JSON semantics, including mixed keys.
         # Deterministic sorting is required only for signed Hello bytes.
+        completion = self.payload.get("result")
+        has_workflow_output = (
+            self.kind == "event" and self.payload.get("event") == "result"
+            and isinstance(completion, dict) and completion.get("success") is True
+            and "service" not in completion and "result" in completion
+        )
         try:
-            return json.dumps(asdict(self), default=str, separators=(",", ":"))
-        except Exception:
+            fields = asdict(self)
+            if not has_workflow_output:
+                return json.dumps(fields, default=str, separators=(",", ":"))
+
+            # The API cannot detect non-finite keys once the wire encoder
+            # turns them into strings. Encode the output strictly and place it
+            # at the end of the completion, after permissively encoded metadata.
+            payload = fields["payload"]
+            completion = payload.pop("result")
+            output = json.dumps(
+                completion.pop("result"), default=str, separators=(",", ":"), allow_nan=False,
+            )
+            payload["result"] = completion
+            encoded = json.dumps(fields, default=str, separators=(",", ":"))
+            # The final three braces close the completion, payload, and envelope.
+            return f'{encoded[:-3]},"result":{output}' + "}}}"
+        except Exception as exc:
             # Values may implement arbitrary __str__/deepcopy hooks. Never echo
             # their exception text (which can contain secrets) onto the wire.
-            raise PayloadSerializationError("Control payload could not be serialized") from None
+            message = (
+                str(SerializationError.from_json_error(exc))
+                if has_workflow_output else "Control payload could not be serialized"
+            )
+            raise PayloadSerializationError(message) from None
 
     def to_json(self) -> str:
         raw = self._encode()

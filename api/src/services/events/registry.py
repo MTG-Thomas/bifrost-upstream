@@ -77,6 +77,20 @@ def _body(*, actor: dict, **fields: object) -> dict:
 
 CURATED_TOPICS = [
     {
+        "topic": "agents.reply",
+        "description": "An addressed agent reply is committed and ready for an authorized reader.",
+        "category": "Agents",
+        "emitted_by": "Bifrost platform",
+        "example_body": _body(actor=_SYSTEM_ACTOR, receipt_id="550e8400-e29b-41d4-a716-446655440060"),
+    },
+    {
+        "topic": "agents.input_requested",
+        "description": "An addressed agent question is committed and waiting for the verified respondent.",
+        "category": "Agents",
+        "emitted_by": "Bifrost platform",
+        "example_body": _body(actor=_SYSTEM_ACTOR, receipt_id="550e8400-e29b-41d4-a716-446655440061"),
+    },
+    {
         "topic": "user.invited",
         "description": "Fired when a user is invited or an invite is resent.",
         "category": "Users",
@@ -211,7 +225,7 @@ CURATED_TOPICS = [
     {
         "topic": "user.signed_in",
         "description": (
-            "Fired after Bifrost signs a user in with a password (including MFA), a passkey, or "
+            "Fired after Bifrost signs a user in with a password (including MFA), a passkey, a magic link, or "
             "SSO (microsoft, google, oidc). SSO events include the identity provider's verified "
             "id_token claims, minus token-binding values (nonce, at_hash, c_hash, s_hash), token and "
             "IdP session ids (jti, origin_jti, sid, session_state) and Microsoft's opaque aio/uti/rh; access, refresh and id tokens and "
@@ -485,7 +499,7 @@ CURATED_TOPICS = [
     },
     {
         "topic": "event.delivery_retry_exhausted",
-        "description": "Fired when an event delivery cannot be completed after retries.",
+        "description": "Fired after an event delivery attempt reaches a terminal failure. Manual retries can produce a later terminal failure event.",
         "category": "Events",
         "emitted_by": "Event processor",
         "example_body": _body(

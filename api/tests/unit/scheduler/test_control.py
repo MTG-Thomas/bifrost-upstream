@@ -11,7 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from src.scheduler import control as control_module
 from src.scheduler.control import STARTUP_STAGGER_SECONDS, ControlPlane
-from src.scheduler.registry import SCHEDULED_TASKS, ScheduledTaskDefinition
+from src.scheduler.registry import SCHEDULED_TASKS, ScheduledTaskDefinition, ScheduledTaskOutcome
 
 
 class FakeLease:
@@ -63,24 +63,29 @@ def _control(lease: FakeLease, **kwargs) -> ControlPlane:
 # control between hosts must not add, drop or retime any of these tasks.
 LEGACY_SCHEDULES = {
     "app_sdk_upgrades": ("interval", {"minutes": 1}, True),
+    "personal_routines": ("cron", {"minute": "*/1"}, False),
     "schedule_processor": ("cron", {"minute": "*/1"}, False),
     "summary_backfill_reconciliation": ("interval", {"seconds": 60}, True),
     "deferred_execution_promoter": ("interval", {"seconds": 60}, True),
     "workspace_bundle_preview_cleanup": ("interval", {"hours": 1}, True),
     "workflow_operation_usage_flush": ("interval", {"minutes": 15}, True),
+    "usage_metering_flush": ("interval", {"minutes": 15}, True),
     "usage_reporting": ("interval", {"hours": 1}, True),
     "logo_thumbnail_backfill": ("interval", {"minutes": 1}, True),
     "execution_cleanup": ("cron", {"minute": "*/5"}, True),
     "oauth_token_refresh": ("interval", {"minutes": 15}, True),
     "metrics_refresh": ("interval", {"minutes": 60}, True),
     "knowledge_storage_refresh": ("cron", {"hour": 2, "minute": 0}, True),
+    "usage_storage_snapshot": ("cron", {"hour": 2, "minute": 10}, True),
     "file_index_reconciliation": ("cron", {"hour": 1, "minute": 0}, True),
     "webhook_renewal": ("interval", {"hours": 6}, True),
     "solution_update_check": ("interval", {"hours": 6}, True),
+    "solution_auto_deploy": ("interval", {"minutes": 15}, True),
     "model_catalog_refresh": ("interval", {"hours": 4}, True),
     "solution_export_job_cleanup": ("interval", {"hours": 1}, False),
     "artifact_retention_cleanup": ("cron", {"hour": 3, "minute": 30}, False),
     "github_setup_cleanup": ("interval", {"hours": 1}, True),
+    "audit_access_rollups": ("interval", {"minutes": 15}, True),
     "audit_archive": ("cron", {"hour": 2, "minute": 30}, False),
     "run_retention": ("cron", {"hour": 3, "minute": 0}, False),
     "stuck_event_cleanup": ("cron", {"minute": "*/5"}, True),
@@ -347,6 +352,29 @@ async def test_a_finished_run_records_only_its_own_next_run(
         assert next_run_at == control._scheduler.get_job("schedule_processor").next_run_time  # type: ignore[union-attr]
     finally:
         await control._stop_leader_services()
+
+
+@pytest.mark.asyncio
+async def test_failed_callback_outcome_records_a_failed_scheduler_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finish = AsyncMock()
+    monkeypatch.setattr(control_module, "start_scheduler_run", AsyncMock())
+    monkeypatch.setattr(control_module, "finish_scheduler_run", finish)
+    control = _control(FakeLease())
+    control.lease.is_leader = True  # type: ignore[attr-defined]
+
+    await control._run_scheduled_task(
+        "schedule_processor",
+        AsyncMock(return_value=ScheduledTaskOutcome("one source failed", failed=True)),
+    )
+
+    assert finish.await_args.kwargs == {
+        "status": "failed",
+        "summary": "one source failed",
+        "error_message": "one source failed",
+        "platform_job_id": None,
+    }
 
 
 @pytest.mark.asyncio

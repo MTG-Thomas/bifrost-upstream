@@ -13,7 +13,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import select, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 # Import existing Pydantic models for API compatibility
 from src.models import (
@@ -30,6 +30,7 @@ from src.models.contracts.executions import (
 )
 
 from bifrost._logging import read_logs_from_stream
+from shared.models import IsoUtcQueryDatetime
 from shared.sdk_execution_reads import decode_history_cursor
 from src.core.auth import Context
 from src.core.principal import UserPrincipal
@@ -129,33 +130,52 @@ class ExecutionReadAdapter:
         user: UserPrincipal,
     ) -> tuple[Any, str | None]:
         """Get execution result only."""
-        result = await self.db.execute(
-            select(
+        row, error = await self._read_payload(execution_id, user, diagnostics=False)
+        if row is None:
+            return None, error
+        payload: dict[str, Any] = {"result": row.result, "result_type": row.result_type}
+        if row.error_message is not None:
+            payload["error"] = row.error_message
+        if row.error_type is not None:
+            payload["error_type"] = row.error_type
+        if row.error_details is not None:
+            payload["details"] = row.error_details
+        return payload, None
+
+    async def _read_payload(
+        self, execution_id: UUID, user: UserPrincipal, *, diagnostics: bool
+    ) -> tuple[ExecutionModel | None, str | None]:
+        fields = (
+            [ExecutionModel.variables]
+            if diagnostics
+            else [
                 ExecutionModel.result,
                 ExecutionModel.result_type,
-                ExecutionModel.executed_by,
-                ExecutionModel.started_by_user_id,
-                ExecutionModel.root_execution_id,
-                ExecutionModel.organization_id,
-            ).where(ExecutionModel.id == execution_id)
+                ExecutionModel.error_message,
+                ExecutionModel.error_type,
+                ExecutionModel.error_details,
+            ]
         )
-        row = result.one_or_none()
-
-        if not row:
+        row = await self.db.scalar(
+            select(ExecutionModel).options(load_only(
+                ExecutionModel.id, ExecutionModel.payload_archive_id, ExecutionModel.organization_id,
+                ExecutionModel.executed_by, ExecutionModel.started_by_user_id, ExecutionModel.root_execution_id,
+                *fields,
+            )).where(ExecutionModel.id == execution_id)
+        )
+        if row is None:
             return None, "NotFound"
-
-        caller = await load_caller(self.db, user)
-        subject = SimpleNamespace(
-            id=execution_id,
-            executed_by=row.executed_by,
-            started_by_user_id=row.started_by_user_id,
-            root_execution_id=row.root_execution_id,
-            organization_id=row.organization_id,
-        )
-        if not (await current_execution_read_access(caller, subject)).visible:
+        access = await current_execution_read_access(await load_caller(self.db, user), row)
+        if not access.visible or (diagnostics and not access.diagnostics):
             return None, "Forbidden"
+        if row.payload_archive_id is not None:
+            from src.services.run_retention.archive import PayloadUnavailable, hydrate_payload
 
-        return {"result": row.result, "result_type": row.result_type}, None
+            try:
+                await hydrate_payload(row)
+            except PayloadUnavailable as exc:
+                raise HTTPException(503, "Archived workflow payload is unavailable.") from exc
+        return row, None
 
     async def get_execution_logs(
         self,
@@ -249,26 +269,9 @@ class ExecutionReadAdapter:
         user: UserPrincipal,
     ) -> tuple[dict | None, str | None]:
         """Get execution variables when the caller has diagnostic access."""
-        # Select lineage and org to distinguish "not found" from "null variables"
-        result = await self.db.execute(
-            select(
-                ExecutionModel.id,
-                ExecutionModel.variables,
-                ExecutionModel.executed_by,
-                ExecutionModel.started_by_user_id,
-                ExecutionModel.root_execution_id,
-                ExecutionModel.organization_id,
-            )
-            .where(ExecutionModel.id == execution_id)
-        )
-        row = result.one_or_none()
-
+        row, error = await self._read_payload(execution_id, user, diagnostics=True)
         if row is None:
-            return None, "NotFound"
-        caller = await load_caller(self.db, user)
-        if not (await current_execution_read_access(caller, row)).diagnostics:
-            return None, "Forbidden"
-
+            return None, error
         return row.variables or {}, None
 
     async def cancel_execution(
@@ -499,8 +502,12 @@ async def list_logs(
     workflow_name: str | None = Query(None, description="Filter by workflow name (partial match)"),
     levels: str | None = Query(None, description="Comma-separated log levels (e.g., ERROR,WARNING)"),
     message_search: str | None = Query(None, description="Search in log message content"),
-    start_date: str | None = Query(None, description="Filter logs after this date (ISO format)"),
-    end_date: str | None = Query(None, description="Filter logs before this date (ISO format)"),
+    start_date: IsoUtcQueryDatetime | None = Query(
+        None, description="Earliest log time (inclusive, UTC if no offset is supplied)"
+    ),
+    end_date: IsoUtcQueryDatetime | None = Query(
+        None, description="Latest log time (inclusive, UTC if no offset is supplied)"
+    ),
     limit: int = Query(50, ge=1, le=500, description="Number of logs per page"),
     continuation_token: str | None = Query(None, description="Pagination token"),
 ) -> LogsListResponse:
@@ -537,14 +544,6 @@ async def list_logs(
     if levels:
         level_list = [lvl.strip().upper() for lvl in levels.split(",")]
 
-    # Parse dates
-    parsed_start = None
-    parsed_end = None
-    if start_date:
-        parsed_start = datetime.fromisoformat(start_date.replace("Z", "+00:00")).replace(tzinfo=None)
-    if end_date:
-        parsed_end = datetime.fromisoformat(end_date.replace("Z", "+00:00")).replace(tzinfo=None)
-
     # Get logs from repository
     logs_repo = ExecutionLogRepository(ctx.db)
     logs, next_token = await logs_repo.list_logs(
@@ -554,8 +553,8 @@ async def list_logs(
         global_only=global_only,
         levels=level_list,
         message_search=message_search,
-        start_date=parsed_start,
-        end_date=parsed_end,
+        start_date=start_date,
+        end_date=end_date,
         limit=limit,
         offset=offset,
         cursor=cursor,
@@ -594,7 +593,7 @@ async def get_execution(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Execution {execution_id} not found." + await run_not_found_suffix(ctx.db),
             )
-        raise
+        raise HTTPException(e.status_code, e.detail) from e
 
 
 @router.get(
