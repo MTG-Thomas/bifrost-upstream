@@ -1,0 +1,12 @@
+{
+  "key": "pr:116",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Test isolation only: two unit tests now delete the rows they commit. No product behaviour changes.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/116"
+    ]
+  }
+}

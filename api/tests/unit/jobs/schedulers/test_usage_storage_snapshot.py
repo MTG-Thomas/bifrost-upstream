@@ -4,7 +4,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+import pytest_asyncio
+from sqlalchemy import delete, select
 
 from src.models.orm.file_metadata import FileMetadata
 from src.models.orm.organizations import Organization
@@ -24,12 +25,30 @@ class _DbContext:
         return False
 
 
+@pytest_asyncio.fixture
+async def committed_scopes(async_session_factory):
+    """Two organizations and a solution to commit rows under, removed afterwards.
+
+    The solution's table is global, so every other test would see it."""
+    org_one, org_two, solution_id = uuid4(), uuid4(), uuid4()
+    yield org_one, org_two, solution_id
+    async with async_session_factory() as session:
+        for model in (TableStorageDaily, FileStorageDaily, FileMetadata, Table):
+            await session.execute(
+                delete(model).where(
+                    model.organization_id.in_((org_one, org_two)) | (model.solution_id == solution_id)
+                )
+            )
+        await session.execute(delete(Solution).where(Solution.id == solution_id))
+        await session.execute(delete(Organization).where(Organization.id.in_((org_one, org_two))))
+        await session.commit()
+
+
 @pytest.mark.asyncio
-async def test_snapshot_keeps_table_and_file_scopes_separate(db_session):
+async def test_snapshot_keeps_table_and_file_scopes_separate(db_session, committed_scopes):
     from src.jobs.schedulers.usage_storage_snapshot import refresh_usage_storage_daily
 
-    org_one, org_two = uuid4(), uuid4()
-    solution_id = uuid4()
+    org_one, org_two, solution_id = committed_scopes
     table_one = Table(id=uuid4(), name="same-name", organization_id=org_one)
     table_two = Table(id=uuid4(), name="same-name-other-org", organization_id=org_two)
     solution_table = Table(
