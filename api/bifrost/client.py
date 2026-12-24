@@ -16,6 +16,7 @@ import time
 import webbrowser
 from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
+from functools import cached_property
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Optional
@@ -741,7 +742,20 @@ class BifrostClient:
         # the child; build this process's pools with the same explicit identity.
         self._loop_clients: dict[asyncio.AbstractEventLoop, _LoopClients] = {}
         self._clients_lock = threading.RLock()
-        self._sync_http = RefreshingClient(
+        self.__dict__.pop("_sync_http", None)
+        self._engine_sync_http: httpx.Client | None = None
+        self._engine_sync_http_path: str | None = None
+        self._context: dict[str, Any] | None = None
+        self._process_id = os.getpid()
+
+    @cached_property
+    def _sync_http(self) -> httpx.Client:
+        """The synchronous network client, built when first used.
+
+        A run whose SDK calls go over a worker's socket, or are all
+        asynchronous, never needs it.
+        """
+        return RefreshingClient(
             refresh=self._refresh_access_token_sync,
             base_url=self.api_url,
             verify=shared_ssl_context(),
@@ -753,10 +767,6 @@ class BifrostClient:
             },
             timeout=30.0,
         )
-        self._engine_sync_http: httpx.Client | None = None
-        self._engine_sync_http_path: str | None = None
-        self._context: dict[str, Any] | None = None
-        self._process_id = os.getpid()
 
     def _ensure_process(self) -> None:
         if self._process_id != os.getpid():
@@ -898,7 +908,8 @@ class BifrostClient:
         self._ensure_process()
         if engine_local and _engine_socket_path is not None:
             return self._get_engine_sync_client()
-        return self._sync_http
+        with self._clients_lock:
+            return self._sync_http
 
     @classmethod
     def get_instance(
@@ -1077,7 +1088,8 @@ class BifrostClient:
                 return
             self._access_token = access_token
             bearer = f"Bearer {access_token}"
-            transports = [self._sync_http, self._engine_sync_http]
+            # A client not built yet starts with the installed token.
+            transports = [self.__dict__.get("_sync_http"), self._engine_sync_http]
             for clients in self._loop_clients.values():
                 transports.extend(clients.clients)
             for http in transports:
@@ -1317,9 +1329,9 @@ class BifrostClient:
             await clients.started.wait()
             clients.cleanup.cancel()
             await asyncio.shield(clients.cleanup)
-        self._sync_http.close()
-        if self._engine_sync_http is not None:
-            self._engine_sync_http.close()
+        for http in (self.__dict__.get("_sync_http"), self._engine_sync_http):
+            if http is not None:
+                http.close()
 
 
 def _set_client(client: BifrostClient) -> None:

@@ -9,6 +9,8 @@ returned stream is never replayed.
 from __future__ import annotations
 
 import json
+from http.cookiejar import CookieJar
+from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -422,3 +424,35 @@ async def test_a_sync_call_on_the_loop_during_an_async_refresh_adopts_its_token(
     assert (synchronous.status_code, asynchronous.status_code) == (200, 200)
     assert len(refreshes) == 1
     assert server.effects == 2
+
+
+async def test_responses_without_cookies_skip_the_cookie_jar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``http.cookiejar`` copies every header of every response it is shown."""
+    shown: list[str] = []
+    original = CookieJar.extract_cookies
+
+    def counting(jar: CookieJar, response: Any, request: Any) -> None:
+        shown.append(request.get_full_url())
+        original(jar, response, request)
+
+    monkeypatch.setattr(CookieJar, "extract_cookies", counting)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        headers = {"Set-Cookie": "seen=yes; Path=/"} if request.url.path == "/login" else {}
+        return httpx.Response(200, headers=headers, json={"cookie": request.headers.get("cookie")})
+
+    async def no_refresh(_observed: str | None) -> None:
+        return None
+
+    transport = httpx.MockTransport(respond)
+    with RefreshingClient(refresh=lambda _observed: None, base_url=API, transport=transport, cookies={"kept": "1"}) as http:
+        assert http.get("/plain").json() == {"cookie": "kept=1"}
+        assert shown == []
+        http.get("/login")
+        assert http.get("/plain").json() == {"cookie": "kept=1; seen=yes"}
+    async with RefreshingAsyncClient(refresh=no_refresh, base_url=API, transport=transport) as async_http:
+        await async_http.get("/plain")
+        await async_http.get("/login")
+        assert (await async_http.get("/plain")).json() == {"cookie": "seen=yes"}
+
+    assert shown == [f"{API}/login"] * 2

@@ -32,7 +32,7 @@ from src.sdk.errors import UserError, WorkflowExecutionException
 from src.models.enums import ExecutionStatus
 from src.core.error_messages import format_exception_message
 from src.core.log_safety import ServiceLogFormatter, iter_log_ids
-from src.core.secret_string import redact_secrets, redact_stream_text
+from src.core.secret_string import REDACTED, SecretString, redact_secrets, redact_stream_text
 from src.core.workflow_result import SerializationError
 from src.services.execution.virtual_import import is_workspace_source
 from src.services.execution.worker_stage import Stage, report
@@ -47,13 +47,11 @@ _RUNTIME_TRANSPORT_LOGGERS = (
     "h11",
     "urllib3.connectionpool",
 )
+_RUNTIME_TRANSPORT_LOGGER_PREFIXES = tuple(f"{family}." for family in _RUNTIME_TRANSPORT_LOGGERS)
 
 
 def _is_runtime_transport_logger(name: str) -> bool:
-    return any(
-        name == family or name.startswith(f"{family}.")
-        for family in _RUNTIME_TRANSPORT_LOGGERS
-    )
+    return name in _RUNTIME_TRANSPORT_LOGGERS or name.startswith(_RUNTIME_TRANSPORT_LOGGER_PREFIXES)
 
 
 _RUNTIME_CREDENTIAL_HEADERS = (
@@ -124,11 +122,25 @@ def _sanitize_structured_header_values(message: str) -> str:
 
 def _sanitize_runtime_log_message(message: str, secret_values: set[str]) -> str:
     """Redact credentials from HTTP header renderings before they leave the engine."""
-    sanitized = _sanitize_structured_header_values(message)
-    sanitized = _RUNTIME_HEADER_LINE_RE.sub(
-        lambda match: f"{match.group(1)}[REDACTED]", sanitized
-    )
-    return redact_stream_text(sanitized, secret_values)
+    if _may_name_credential_header(message):
+        message = _sanitize_structured_header_values(message)
+        message = _RUNTIME_HEADER_LINE_RE.sub(
+            lambda match: f"{match.group(1)}[REDACTED]", message
+        )
+    return redact_stream_text(message, secret_values)
+
+
+def _may_name_credential_header(message: str) -> bool:
+    """Whether the header patterns could match; False only when they cannot.
+
+    Every name in ``_RUNTIME_CREDENTIAL_HEADERS`` contains one of these words.
+    Case-insensitive patterns also match a few non-ASCII letters that
+    ``lower()`` does not fold the same way, so such text always gets the scan.
+    """
+    if not message.isascii():
+        return True
+    lowered = message.lower()
+    return "authorization" in lowered or "cookie" in lowered
 
 
 def _redacted_traceback_lines(error: BaseException, secret_values: set[str]) -> list[str]:
@@ -148,8 +160,15 @@ class _RuntimeLogSanitizingFormatter(logging.Formatter):
         secret_values: Callable[[], set[str]],
     ) -> None:
         super().__init__()
-        self._formatter = formatter or logging.Formatter()
-        self._secret_values = secret_values
+        if isinstance(formatter, _RuntimeLogSanitizingFormatter):
+            # A nested scope replaces the outer formatter and masks both
+            # scopes' secrets together instead of sanitizing its output again.
+            outer_values = formatter._secret_values
+            self._formatter = formatter._formatter
+            self._secret_values = lambda: outer_values() | secret_values()
+        else:
+            self._formatter = formatter or logging.Formatter()
+            self._secret_values = secret_values
 
     def format(self, record: logging.LogRecord) -> str:
         record = copy.copy(record)
@@ -162,7 +181,26 @@ class _RuntimeLogSanitizingFormatter(logging.Formatter):
             for key, value in ids:
                 record.__dict__[key] = redact_secrets(str(value), secret_values)
         formatted = self._formatter.format(record)
-        return _sanitize_runtime_log_message(formatted, self._secret_values())
+        secret_values = self._secret_values()
+        sanitized = _sanitize_runtime_log_message(formatted, secret_values)
+        if sanitized == formatted:
+            return sanitized
+        # Masking can uncover a header name that ran on from a secret.
+        return _sanitize_runtime_log_message(sanitized, secret_values)
+
+
+def _set_logger_levels(levels: Mapping[logging.Logger, int]) -> None:
+    """Apply logger levels, invalidating the logging caches at most once.
+
+    ``Logger.setLevel`` clears the level cache of every logger in the process
+    on each call. Assign all levels first, then let one call clear the caches.
+    """
+    changed = [(target, level) for target, level in levels.items() if target.level != level]
+    for target, level in changed:
+        target.level = level
+    if changed:
+        target, level = changed[-1]
+        target.setLevel(level)
 
 
 @contextmanager
@@ -171,30 +209,25 @@ def _runtime_logging_scope(
     secret_values: Callable[[], set[str]],
 ) -> Iterator[None]:
     """Capture user DEBUG logs while keeping transport noise and credentials scoped."""
-    root_level = root_logger.level
-    handlers = list(root_logger.handlers)
-    handler_formatters = [(handler, handler.formatter) for handler in handlers]
+    handler_formatters = [(handler, handler.formatter) for handler in root_logger.handlers]
     logger_levels: dict[logging.Logger, int] = {}
     for name, candidate in logging.root.manager.loggerDict.items():
-        if not isinstance(candidate, logging.Logger):
-            continue
-        if _is_runtime_transport_logger(name):
+        if _is_runtime_transport_logger(name) and isinstance(candidate, logging.Logger):
             logger_levels[candidate] = candidate.level
     for family in _RUNTIME_TRANSPORT_LOGGERS:
         transport_logger = logging.getLogger(family)
         logger_levels.setdefault(transport_logger, transport_logger.level)
+    scoped_levels = {target: max(level, logging.INFO) for target, level in logger_levels.items()}
+    logger_levels[root_logger] = root_logger.level
+    scoped_levels[root_logger] = logging.DEBUG
 
     for handler, formatter in handler_formatters:
         handler.setFormatter(_RuntimeLogSanitizingFormatter(formatter, secret_values))
-    for transport_logger, level in logger_levels.items():
-        transport_logger.setLevel(max(level, logging.INFO))
-    root_logger.setLevel(logging.DEBUG)
+    _set_logger_levels(scoped_levels)
     try:
         yield
     finally:
-        root_logger.setLevel(root_level)
-        for transport_logger, level in logger_levels.items():
-            transport_logger.setLevel(level)
+        _set_logger_levels(logger_levels)
         for handler, formatter in handler_formatters:
             handler.setFormatter(formatter)
 
@@ -206,6 +239,105 @@ def _human_size(num_bytes: int) -> str:
             return f"{num_bytes:.1f}{unit}" if unit != "B" else f"{num_bytes}{unit}"
         num_bytes /= 1024  # type: ignore[assignment]
     return f"{num_bytes:.1f}TB"
+
+
+# Captured variables above this many characters of JSON are shown by size only.
+_MAX_VARIABLE_SIZE = 10_000
+
+# Exact leaf types JSON always encodes. An int needs a range check as well,
+# because Python refuses to print one with thousands of digits.
+_JSON_LEAF_TYPES = frozenset((str, float, bool, type(None)))
+_JSON_INT_LIMIT = 1 << 64
+
+
+class _TooManyItems(Exception):
+    """A value holds more items than the caller of ``_json_safe`` allows."""
+
+
+def _json_safe(value: Any, max_items: int = sys.maxsize) -> Any:
+    """Copy ``value`` as JSON-safe data for display.
+
+    A container inside itself becomes ``[Circular Reference]``, a SecretString
+    ``[REDACTED]`` and an object JSON cannot encode ``<TypeName>``. Raises
+    ``_TooManyItems`` before copying a container that takes the total number of
+    items past ``max_items``.
+    """
+    # Ids of the containers being copied, from the root down to this one.
+    active: set[int] = set()
+    remaining = max_items
+
+    def copy_node(obj: Any) -> Any:
+        # One call per level: a workflow may hold values nested nearly as deep
+        # as Python can recurse, and failing here would fail its run.
+        nonlocal remaining
+        kind = type(obj)
+        if kind in _JSON_LEAF_TYPES or (kind is int and -_JSON_INT_LIMIT < obj < _JSON_INT_LIMIT):
+            return obj
+        obj_id = id(obj)
+        if obj_id in active:
+            return "[Circular Reference]"
+        active.add(obj_id)
+        try:
+            # json.dumps bypasses SecretString.__str__, so redact it here.
+            if isinstance(obj, SecretString):
+                return REDACTED
+            if isinstance(obj, (dict, list, tuple, set)):
+                remaining -= len(obj)
+                if remaining < 0:
+                    raise _TooManyItems
+                if isinstance(obj, dict):
+                    return {key: copy_node(item) for key, item in obj.items()}
+                copied = [copy_node(item) for item in obj]
+                return tuple(copied) if isinstance(obj, tuple) else copied
+            if isinstance(obj, BaseModel):
+                return copy_node(obj.model_dump())
+            json.dumps(obj)
+            return obj
+        except (TypeError, ValueError):
+            return f"<{kind.__name__}>"
+        finally:
+            active.discard(obj_id)
+
+    return copy_node(value)
+
+
+def _json_safe_default(obj: Any) -> Any:
+    """``json.dumps`` hook rendering what the encoder rejects as ``_json_safe`` does."""
+    if isinstance(obj, set):
+        return list(obj)
+    if isinstance(obj, BaseModel):
+        try:
+            return obj.model_dump()
+        except (TypeError, ValueError):
+            pass
+    return f"<{type(obj).__name__}>"
+
+
+def _captured_variable(value: Any) -> Any:
+    """Render one workflow variable for the execution record.
+
+    Every item takes at least one character of JSON, so a value with more items
+    than the size limit is certainly too large to show. Its size then comes
+    from encoding it natively, without copying it item by item. That size counts
+    the raw text of any SecretString inside.
+    """
+    try:
+        cleaned = _json_safe(value, max_items=_MAX_VARIABLE_SIZE)
+    except _TooManyItems:
+        try:
+            size = len(json.dumps(value, default=_json_safe_default))
+            return f"<{type(value).__name__}: {_human_size(size)}, truncated>"
+        except (TypeError, ValueError, RecursionError):
+            # The encoder rejects a value as a whole for one circular reference
+            # or one key that is not a JSON key.
+            cleaned = _json_safe(value)
+    try:
+        size = len(json.dumps(cleaned, default=str))
+    except (TypeError, ValueError):
+        return f"<{type(value).__name__}>"
+    if size > _MAX_VARIABLE_SIZE:
+        return f"<{type(value).__name__}: {_human_size(size)}, truncated>"
+    return cleaned
 
 
 # Attribute naming the code object whose locals are captured when it returns,
@@ -1572,50 +1704,6 @@ async def _execute_workflow_with_trace(
     )
     root_logger.addHandler(handler)
 
-    def remove_circular_refs(obj, seen=None):
-        """
-        Remove circular references from objects to make them JSON serializable.
-
-        Recursively walks through dicts/lists/tuples and replaces circular references
-        with a string marker. Non-serializable objects are converted to string repr.
-        """
-        if seen is None:
-            seen = set()
-
-        obj_id = id(obj)
-        if obj_id in seen:
-            return "[Circular Reference]"
-
-        seen = seen.copy()  # Copy seen set for this branch
-        seen.add(obj_id)
-
-        try:
-            # Redact SecretString before serialization — json.dumps bypasses __str__
-            from src.core.secret_string import SecretString, REDACTED
-            if isinstance(obj, SecretString):
-                return REDACTED
-
-            if isinstance(obj, dict):
-                return {k: remove_circular_refs(v, seen) for k, v in obj.items()}
-            elif isinstance(obj, (list, tuple)):
-                cleaned = [remove_circular_refs(item, seen) for item in obj]
-                return cleaned if isinstance(obj, list) else tuple(cleaned)
-            elif isinstance(obj, set):
-                return [remove_circular_refs(item, seen) for item in obj]
-            elif isinstance(obj, BaseModel):
-                # Convert Pydantic models to dict and recursively clean
-                return remove_circular_refs(obj.model_dump(), seen)
-            else:
-                # Test if primitive type is JSON serializable
-                json.dumps(obj)
-                return obj
-        except (TypeError, ValueError):
-            # Not serializable - return type name
-            return f"<{type(obj).__name__}>"
-
-    # Max size per variable before truncation (10KB)
-    MAX_VARIABLE_SIZE = 10_000
-
     # Helper to capture variables from locals
     def capture_variables_from_locals(local_vars: dict[str, Any]) -> None:
         """Capture variables from a frame's local variables, excluding params and internals."""
@@ -1627,18 +1715,7 @@ async def _execute_workflow_with_trace(
                 and k not in param_names
                 and not callable(v)
                 and not isinstance(v, type(sys))):
-                # Remove circular references to make JSON serializable
-                cleaned_value = remove_circular_refs(v)
-                # Truncate large values to avoid freezing the UI
-                try:
-                    serialized = json.dumps(cleaned_value, default=str)
-                    if len(serialized) > MAX_VARIABLE_SIZE:
-                        size_desc = _human_size(len(serialized))
-                        captured_vars[k] = f"<{type(v).__name__}: {size_desc}, truncated>"
-                    else:
-                        captured_vars[k] = cleaned_value
-                except (TypeError, ValueError):
-                    captured_vars[k] = f"<{type(v).__name__}>"
+                captured_vars[k] = _captured_variable(v)
 
     exception_to_raise = None
 
@@ -1680,7 +1757,7 @@ async def _execute_workflow_with_trace(
         context.parameters = dict(parameters)
         # Also add to captured_vars so they appear in execution details
         for key, value in parameters.items():
-            captured_vars[key] = remove_circular_refs(value)
+            captured_vars[key] = _json_safe(value)
 
         # Check if first parameter is for context (by type annotation OR by name as fallback)
         first_param_is_context = False

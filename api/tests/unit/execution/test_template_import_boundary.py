@@ -50,6 +50,8 @@ def test_ready_template_keeps_engine_warm_without_database_or_http_server():
         print(json.dumps({
             "loaded": sorted(sys.modules),
             "installs": installs,
+            "tls_prepared": sys.modules["bifrost._tls"]._cached_context[2],
+            "threads": len(os.listdir("/proc/self/task")),
             "redis_env_present": "BIFROST_REDIS_URL" in os.environ,
             "redis_alias_present": "REDIS_URL" in os.environ,
             "settings_redis_url": get_settings().redis_url,
@@ -65,8 +67,37 @@ def test_ready_template_keeps_engine_warm_without_database_or_http_server():
     assert "src.services.execution.engine" in loaded
     assert "src.services.execution.worker" in loaded
     assert {"bifrost.client", "bifrost.models", "src.sdk.decorators"}.issubset(loaded)
+    # What a child's first run imports; anything missing is imported by every run.
+    assert {
+        "anyio._backends._asyncio", "bifrost._logging", "concurrent.futures.thread",
+        "src.core.cache.data_provider_cache",
+        "src.services.execution.requirements_setup_result", "src.services.execution.result_envelope",
+        "src.services.execution.simple_worker",
+    }.issubset(loaded)
+    # The template forks, so it must stay single-threaded.
+    assert observed["tls_prepared"] is True
+    assert observed["threads"] == 1
     forbidden = {"sqlalchemy", "src.models.orm", "src.core.database", "fastapi", "requests"}
     assert not loaded.intersection(forbidden)
     assert observed["redis_env_present"] is False
     assert observed["redis_alias_present"] is False
     assert observed["settings_redis_url"] == "redis://127.0.0.1:0/0"
+
+
+def test_unusable_ca_bundle_does_not_stop_the_template():
+    """A bad SSL_CERT_FILE fails the runs that need TLS, with its own error."""
+    probe = textwrap.dedent('''
+        import os
+        os.environ["SSL_CERT_FILE"] = "/definitely-missing-bifrost-ca.pem"
+        from src.services.execution.template_process import _load_workflow_runtime
+        assert _load_workflow_runtime(None) == {}
+        from bifrost import _tls
+        assert _tls._cached_context is None
+        try:
+            _tls.shared_ssl_context()
+        except FileNotFoundError:
+            print("run fails")
+    ''')
+    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith("run fails")

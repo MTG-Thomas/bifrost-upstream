@@ -211,3 +211,37 @@ def test_fork_discards_parent_transport_locks_and_implicit_context():
         client_module._clear_engine_socket()
         runner.run(client.close())
         runner.close()
+
+
+def test_engine_calls_never_build_the_network_client(monkeypatch):
+    """A run talks to the worker socket; the network client costs it for nothing."""
+    client = client_module.BifrostClient("https://example.invalid", "first-token")
+    monkeypatch.setattr(client_module, "_engine_socket_path", "/tmp/sdk-lifecycle-not-connected.sock")
+    engine = client._sync_http_for(engine_local=True)
+    client.install_access_token("second-token")
+    asyncio.run(client.close())
+    assert "_sync_http" not in client.__dict__
+    assert engine.headers["Authorization"] == "Bearer second-token" and engine.is_closed
+
+    network = client._sync_http_for(engine_local=False)
+    assert network is client._sync_http_for(engine_local=False)
+    assert network.headers["Authorization"] == "Bearer second-token"
+    asyncio.run(client.close())
+    assert network.is_closed
+
+
+def test_concurrent_first_use_builds_one_network_client(monkeypatch):
+    client = client_module.BifrostClient("https://example.invalid", "test-token")
+    built = []
+    original = client_module.RefreshingClient
+    monkeypatch.setattr(client_module, "RefreshingClient", lambda **kwargs: built.append(1) or original(**kwargs))
+    barrier = threading.Barrier(8)
+
+    def first_use():
+        barrier.wait()
+        return client._sync_http_for(engine_local=False)
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        clients = {id(future.result()) for future in [executor.submit(first_use) for _ in range(8)]}
+    assert len(clients) == len(built) == 1
+    asyncio.run(client.close())
