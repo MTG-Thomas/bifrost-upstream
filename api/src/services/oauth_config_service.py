@@ -91,6 +91,12 @@ _DEFAULT_SCOPES: dict[str, list[str]] = {
     "oidc": ["openid", "email", "profile"],
 }
 
+_PROVIDER_LABELS: dict[str, str] = {
+    "microsoft": "Microsoft",
+    "google": "Google",
+    "oidc": "OIDC",
+}
+
 _PROVIDER_SCOPES_KEY: dict[str, str] = {
     "microsoft": OAUTH_MICROSOFT_SCOPES,
     "google": OAUTH_GOOGLE_SCOPES,
@@ -267,7 +273,11 @@ class OAuthConfigService:
             try:
                 return decrypt_secret(encrypted)
             except Exception as e:
-                logger.error("Could not decrypt a stored %s sign-in credential: %s", provider, type(e).__name__)
+                logger.error(
+                    "Could not decrypt a stored %s sign-in credential: %s",
+                    _PROVIDER_LABELS[provider],
+                    type(e).__name__,
+                )
                 return None
         return None
 

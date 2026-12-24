@@ -256,5 +256,5 @@ async def test_undecryptable_credential_is_logged_without_its_value(monkeypatch,
 
     assert await service._get_secret_value("google", "client-key") is None
 
-    assert "Could not decrypt a stored google sign-in credential: ValueError" in caplog.text
+    assert "Could not decrypt a stored Google sign-in credential: ValueError" in caplog.text
     assert "stored-ciphertext" not in caplog.text
