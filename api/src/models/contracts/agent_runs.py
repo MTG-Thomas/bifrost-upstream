@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.models.contracts.agents import AGENT_PROMPT_MAX_LENGTH
 from src.models.contracts.executions import AIUsagePublicSimple, AIUsageTotalsSimple
 
 
@@ -164,6 +165,23 @@ class VerdictResponse(BaseModel):
     verdict_note: str | None = None
     verdict_set_at: datetime | None = None
     verdict_set_by: UUID | None = None
+
+
+class DryRunRequest(BaseModel):
+    """Evaluate a proposed system prompt against a single completed run."""
+
+    proposed_prompt: str = Field(min_length=1, max_length=AGENT_PROMPT_MAX_LENGTH)
+
+
+class DryRunResponse(BaseModel):
+    """Result of a single-run dry-run evaluation."""
+
+    run_id: UUID
+    would_still_decide_same: bool
+    reasoning: str
+    alternative_action: str | None = None
+    confidence: float
+    evaluation_failed: bool = False
 
 
 class PausedResponse(BaseModel):

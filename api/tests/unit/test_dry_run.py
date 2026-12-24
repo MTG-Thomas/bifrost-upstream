@@ -12,6 +12,7 @@ import pytest_asyncio
 from pydantic import ValidationError
 from sqlalchemy import delete, select
 
+from src.models.contracts.agent_runs import DryRunRequest, DryRunResponse
 from src.models.contracts.agent_tuning import (
     ApplyTuningRequest,
     ConsolidatedDryRunRequest,
@@ -267,6 +268,7 @@ def test_prompt_dtos_share_platform_cap():
     assert AgentCreate(name="Long prompt", system_prompt="x" * AGENT_PROMPT_MAX_LENGTH)
     assert AgentUpdate(system_prompt="x" * AGENT_PROMPT_MAX_LENGTH)
     long_prompt = "x" * 25000
+    assert DryRunRequest(proposed_prompt=long_prompt).proposed_prompt == long_prompt
     assert (
         ConsolidatedDryRunRequest(proposed_prompt=long_prompt).proposed_prompt
         == long_prompt
@@ -274,15 +276,24 @@ def test_prompt_dtos_share_platform_cap():
     assert ApplyTuningRequest(new_prompt=long_prompt).new_prompt == long_prompt
     too_long = "x" * (AGENT_PROMPT_MAX_LENGTH + 1)
     with pytest.raises(ValidationError):
+        DryRunRequest(proposed_prompt=too_long)
+    with pytest.raises(ValidationError):
         ConsolidatedDryRunRequest(proposed_prompt=too_long)
     with pytest.raises(ValidationError):
         ApplyTuningRequest(new_prompt=too_long)
 
 
 def test_dry_run_responses_carry_evaluation_failed():
-    """Each per-run result exposes the explicit failure flag."""
+    """Both response contracts expose the explicit failure flag (default False)."""
+    run_id = uuid4()
+    assert DryRunResponse(
+        run_id=run_id,
+        would_still_decide_same=True,
+        reasoning="ok",
+        confidence=0.7,
+    ).evaluation_failed is False
     per = DryRunPerRun(
-        run_id=uuid4(),
+        run_id=run_id,
         would_still_decide_same=False,
         reasoning="unparseable",
         confidence=0.0,

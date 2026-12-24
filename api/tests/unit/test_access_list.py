@@ -2575,6 +2575,7 @@ class TestEveryPowerIsNoted:
         agent_routes = {
             ("POST", "/api/agent-runs/enqueue"): sdk_agent_runs.enqueue_sdk_agent_run,
             ("POST", "/api/agent-runs/execute"): agent_runs.execute_agent_run,
+            ("POST", "/api/agent-runs/{run_id}/dry-run"): agent_runs.dry_run_agent_run,
             ("POST", "/api/agent-runs/{run_id}/rerun"): agent_runs.rerun_agent_run,
         }
         for key, route in agent_routes.items():

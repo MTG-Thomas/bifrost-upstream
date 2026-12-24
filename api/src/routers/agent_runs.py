@@ -18,6 +18,7 @@ from sqlalchemy.orm import selectinload
 from shared.models import UtcQueryDatetime
 from shared.run_lineage import principal_lineage
 from src.core.auth import CurrentActiveUser
+from src.core.database import get_session_factory
 from src.core.db_deps import DbSession
 from src.core.log_safety import log_safe
 from src.models.contracts.agent_run_flag_conversations import (
@@ -33,6 +34,8 @@ from src.models.contracts.agent_runs import (
     BackfillEligibleResponse,
     BackfillSummariesRequest,
     BackfillSummariesResponse,
+    DryRunRequest,
+    DryRunResponse,
     MetadataKeysResponse,
     MetadataValuesResponse,
     SummaryBackfillJobListResponse,
@@ -71,6 +74,7 @@ from src.services.execution.agent_run_service import (
     request_agent_run_cancel,
     wait_for_agent_run_result,
 )
+from src.services.execution.dry_run import evaluate_against_prompt
 from src.services.execution.summary_dispatch import hand_off_summary, request_summary
 from src.services.execution.tuning_service import (
     append_user_message_and_reply,
@@ -884,6 +888,58 @@ async def regenerate_summary(
     await hand_off_summary(summary)
 
     return {"status": "enqueued", "run_id": str(run_id)}
+
+
+@router.post("/{run_id}/dry-run", response_model=DryRunResponse)
+async def dry_run_agent_run(
+    run_id: UUID,
+    request: DryRunRequest,
+    db: DbSession,
+    user: CurrentActiveUser,
+) -> DryRunResponse:
+    """Evaluate a proposed system prompt against a past run's transcript.
+
+    Single LLM call — does not re-execute tools. Returns a structured
+    verdict indicating whether the new prompt would produce the same
+    decision. Records an ``AIUsage`` row on the original run for cost
+    tracking (``sequence=8000``).
+    """
+    caller = await load_caller(db, user)
+    query = select(AgentRun).where(AgentRun.id == run_id)
+    query = query.where(*agent_run_visibility_conditions(caller))
+
+    run = (await db.execute(query)).scalar_one_or_none()
+    if not run:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Agent run {run_id} not found",
+        )
+    await _require_own_private_agent_run(db, caller, run)
+    require_permission(caller, "agents.execute", run.org_id)
+    if run.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Dry-run is only available on completed runs "
+                f"(current status: {run.status})"
+            ),
+        )
+
+    session_factory = get_session_factory()
+    result = await evaluate_against_prompt(
+        run_id=run_id,
+        proposed_prompt=request.proposed_prompt,
+        session_factory=session_factory,
+    )
+
+    return DryRunResponse(
+        run_id=run_id,
+        would_still_decide_same=result.would_still_decide_same,
+        reasoning=result.reasoning,
+        alternative_action=result.alternative_action,
+        confidence=result.confidence,
+        evaluation_failed=result.evaluation_failed,
+    )
 
 
 router.routes.extend(enqueue_router.routes)
