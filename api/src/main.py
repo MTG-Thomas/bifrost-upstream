@@ -86,7 +86,6 @@ from src.routers.packages import router as packages_router
 from src.routers.passkeys import router as passkeys_router
 from src.routers.permissions import router as permissions_router
 from src.routers.platform import queue_router as platform_queue_router
-from src.routers.platform import stuck_router as platform_stuck_router
 from src.routers.platform import workers_router as platform_workers_router
 from src.routers.platform_jobs import router as platform_jobs_router
 from src.routers.policy_rules import router as policy_rules_router
@@ -548,7 +547,6 @@ def create_app() -> FastAPI:
     app.include_router(docs_router)
     app.include_router(platform_workers_router)
     app.include_router(platform_queue_router)
-    app.include_router(platform_stuck_router)
     app.include_router(mcp_servers_router)
     app.include_router(mcp_connections_router)
     app.include_router(mcp_me_connections_router)

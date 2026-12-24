@@ -209,7 +209,6 @@
 | GET | `/api/events/{event_id}/deliveries` |
 | POST | `/api/events/{event_id}/deliveries` |
 | GET | `/api/executions` |
-| POST | `/api/executions/cleanup/redis-orphans` |
 | GET | `/api/executions/cleanup/stuck` |
 | POST | `/api/executions/cleanup/trigger` |
 | GET | `/api/executions/logs` |
@@ -246,7 +245,6 @@
 | DELETE | `/api/files/policies/{policy_path}` |
 | GET | `/api/files/policies/{policy_path}` |
 | PUT | `/api/files/policies/{policy_path}` |
-| POST | `/api/files/pull` |
 | POST | `/api/files/read` |
 | POST | `/api/files/search` |
 | POST | `/api/files/signed-url` |
@@ -347,7 +345,6 @@
 | POST | `/api/identity-providers/{identity_provider_id}/token` |
 | GET | `/api/integrations` |
 | POST | `/api/integrations` |
-| GET | `/api/integrations/by-name/{name}` |
 | GET | `/api/integrations/personal-connections` |
 | GET | `/api/integrations/{definition_id}/instances` |
 | POST | `/api/integrations/{definition_id}/instances` |
@@ -414,7 +411,6 @@
 | GET | `/api/maintenance/run-retention/settings` |
 | PUT | `/api/maintenance/run-retention/settings` |
 | POST | `/api/maintenance/scan-app-dependencies` |
-| GET | `/api/maintenance/status` |
 | GET | `/api/mcp-connections` |
 | POST | `/api/mcp-connections` |
 | GET | `/api/mcp-connections/assertion-sources` |
@@ -498,7 +494,6 @@
 | GET | `/api/platform/queue` |
 | GET | `/api/platform/scheduler` |
 | GET | `/api/platform/scheduler/tasks/{task_id}/runs` |
-| GET | `/api/platform/stuck-history` |
 | GET | `/api/platform/workers` |
 | GET | `/api/platform/workers/instances` |
 | GET | `/api/platform/workers/metrics` |
@@ -782,7 +777,6 @@
 | DELETE | `/auth/oauth/accounts/{provider}` |
 | POST | `/auth/oauth/callback` |
 | GET | `/auth/oauth/init/{provider}` |
-| GET | `/auth/oauth/providers` |
 | GET | `/auth/passkeys` |
 | POST | `/auth/passkeys/authenticate/options` |
 | POST | `/auth/passkeys/authenticate/verify` |
