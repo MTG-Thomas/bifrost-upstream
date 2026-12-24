@@ -306,10 +306,6 @@
       "name": "Delete an app file",
       "description": "Removes one file from an app's source."
     },
-    "GET /api/applications/{app_id}/render": {
-      "name": "Run app code",
-      "description": "Hands the browser all of an app's code already translated, so the app starts without a build step."
-    },
     "GET /api/applications/{app_id}/bundle-manifest": {
       "name": "Built app contents",
       "description": "Lists the files and details of an app's most recent build."
@@ -378,14 +374,6 @@
       "name": "Delete an app",
       "description": "Permanently removes an app and its saved code."
     },
-    "GET /api/applications/{app_id}/draft": {
-      "name": "App draft",
-      "description": "Shows the working copy of an app that has not been published yet."
-    },
-    "PUT /api/applications/{app_id}/draft": {
-      "name": "Save app draft",
-      "description": "Stores the working copy of an app without publishing it."
-    },
     "POST /api/applications/{app_id}/deploy": {
       "name": "Publish an app build",
       "description": "Builds the app's current code and switches the live app over to the new build."
@@ -417,10 +405,6 @@
     "GET /api/applications/{app_id}/export": {
       "name": "Export app",
       "description": "Downloads an app's full definition as a single file for backup or transfer."
-    },
-    "POST /api/applications/{app_id}/rollback": {
-      "name": "Revert to earlier build",
-      "description": "Puts a previous published build back live."
     },
     "POST /api/applications/{app_id}/logo": {
       "name": "Upload app logo",
