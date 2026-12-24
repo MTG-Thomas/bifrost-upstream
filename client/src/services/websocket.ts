@@ -28,18 +28,6 @@ export interface FileActivityEvent {
 	timestamp: string;
 }
 
-// App Builder live update types
-export interface AppDraftUpdate {
-	type: "app_draft_update";
-	appId: string;
-	entityType: "page" | "component" | "app";
-	entityId: string;
-	pageId?: string;
-	userId: string;
-	userName: string;
-	timestamp: string;
-}
-
 // One esbuild error/warning, with location info so the UI can link to the file.
 export interface BundleMessage {
 	text: string;
@@ -304,7 +292,6 @@ type WebSocketMessage =
 	| ({ type: "progress" } & PackageProgress)
 	| EventSourceUpdate
 	| ({ type: "chat_run_event" } & ChatStreamEnvelope)
-	| AppDraftUpdate
 	| AppCodeFileUpdate
 	| AppPublishedUpdate
 	| PoolMessage
@@ -324,7 +311,6 @@ type HistoryUpdateCallback = (update: HistoryUpdate) => void;
 type PackageProgressCallback = (p: PackageProgress) => void;
 type EventSourceUpdateCallback = (update: EventSourceUpdate) => void;
 type ChatStreamCallback = (event: ChatStreamEnvelope) => void;
-type AppDraftUpdateCallback = (update: AppDraftUpdate) => void;
 type AppCodeFileUpdateCallback = (update: AppCodeFileUpdate) => void;
 type AppPublishedUpdateCallback = (update: AppPublishedUpdate) => void;
 type PlatformJobUpdateCallback = (update: PlatformJobUpdate) => void;
@@ -411,10 +397,6 @@ class WebSocketService {
 		Set<EventSourceUpdateCallback>
 	>();
 	private chatStreamCallbacks = new Map<string, ChatStreamCallback>();
-	private appDraftUpdateCallbacks = new Map<
-		string,
-		Set<AppDraftUpdateCallback>
-	>();
 	private appCodeFileUpdateCallbacks = new Map<
 		string,
 		Set<AppCodeFileUpdateCallback>
@@ -715,12 +697,6 @@ class WebSocketService {
 						message,
 					);
 				}
-				break;
-
-			case "app_draft_update":
-				this.appDraftUpdateCallbacks
-					.get(message.appId)
-					?.forEach((cb) => cb(message));
 				break;
 
 			case "app_code_file_update":
@@ -1129,20 +1105,6 @@ class WebSocketService {
 	async connectToAppLive(appId: string): Promise<void> {
 		const channel = `app:live:${appId}`;
 		await this.connect([channel]);
-	}
-
-	/**
-	 * Subscribe to draft updates for an app (components engine)
-	 */
-	onAppDraftUpdate(
-		appId: string,
-		callback: AppDraftUpdateCallback,
-	): () => void {
-		return addKeyedCallback(
-			this.appDraftUpdateCallbacks,
-			appId,
-			callback,
-		);
 	}
 
 	/**

@@ -427,7 +427,6 @@ describe("keyed callback registration", () => {
 		["onExecutionLog", (key, cb) => webSocketService.onExecutionLog(key, cb), (key) => ({ type: "execution_log", executionId: key, message: "line" })],
 		["onServiceLog", (key, cb) => webSocketService.onServiceLog(key, cb), (key) => ({ type: "service_log", service_id: key, message: "line" })],
 		["onEventSourceUpdate", (key, cb) => webSocketService.onEventSourceUpdate(key, cb), (key) => ({ type: "event_created", event: { id: "event-1", event_source_id: key } })],
-		["onAppDraftUpdate", (key, cb) => webSocketService.onAppDraftUpdate(key, cb), (key) => ({ type: "app_draft_update", appId: key })],
 		["onAppCodeFileUpdate", (key, cb) => webSocketService.onAppCodeFileUpdate(key, cb), (key) => ({ type: "app_code_file_update", appId: key })],
 		["onAppPublished", (key, cb) => webSocketService.onAppPublished(key, cb), (key) => ({ type: "app_published", appId: key })],
 		["onPlatformJobUpdate", (key, cb) => webSocketService.onPlatformJobUpdate(key, cb), (key) => ({ type: "platform_job_updated", job: { id: key } })],
@@ -459,6 +458,30 @@ describe("keyed callback registration", () => {
 		stopSecond();
 		deliver("a");
 		expect(second).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("unhandled message types", () => {
+	it("ignores a published type with no client handler and keeps delivering", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const callback = vi.fn();
+		const unsubscribe = webSocketService.onAppCodeFileUpdate("app-1", callback);
+		try {
+			await webSocketService.connectToAppDraft("app-1");
+			const deliver = (type: string) =>
+				MockWebSocket.instances[0].onmessage?.({ data: JSON.stringify({ type, appId: "app-1" }) } as MessageEvent);
+
+			deliver("app_draft_update");
+			expect(callback).not.toHaveBeenCalled();
+			expect(error).not.toHaveBeenCalled();
+
+			deliver("app_code_file_update");
+			expect(callback).toHaveBeenCalledOnce();
+			expect(webSocketService.isConnected()).toBe(true);
+		} finally {
+			unsubscribe();
+			error.mockRestore();
+		}
 	});
 });
 
