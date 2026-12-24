@@ -489,11 +489,6 @@ class Settings(BaseSettings):
         ge=1,
         description="Maximum solution backup export jobs to clean up per scheduler batch",
     )
-    solution_export_stale_running_minutes: int = Field(
-        default=120,
-        ge=1,
-        description="Minutes before a running solution backup export job is considered stale",
-    )
 
     # ==========================================================================
     # Default User (for automated deployments and development)
@@ -590,15 +585,6 @@ class Settings(BaseSettings):
     public_url: str = Field(
         default="http://localhost:8000",
         description="Public URL for the Bifrost platform (used for MCP OAuth, workflow URLs, etc.)"
-    )
-
-    # ==========================================================================
-    # Anthropic API (for Claude Agent SDK)
-    # ==========================================================================
-    anthropic_api_key: str | None = Field(
-        default=None,
-        validation_alias="ANTHROPIC_API_KEY",
-        description="Anthropic API key for Claude Agent SDK (ANTHROPIC_API_KEY or BIFROST_ANTHROPIC_API_KEY)"
     )
 
     # ==========================================================================
