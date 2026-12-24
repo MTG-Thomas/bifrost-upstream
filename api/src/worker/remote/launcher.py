@@ -439,6 +439,7 @@ class Launcher:
         action, payload = request["action"], request["payload"]
         try:
             response: dict[str, Any] = {}
+            reading: dict[str, Any] = {}
             if action == "solution_reply":
                 self.solution_calls.deliver(payload)
             elif action in ("workflow", "service"):
@@ -448,7 +449,6 @@ class Launcher:
                 # Parented by the dispatch, so the trace accounts for the
                 # template wait and fork between hand-off and the child.
                 with launch_span(payload["execution_id"], context):
-                    self.check_fork_pressure()
                     route_id = payload["route_id"]
                     if route_id in self.children or route_id in self.jobs:
                         raise ValueError("Duplicate route")
@@ -457,6 +457,9 @@ class Launcher:
                     async with self._template_lock:
                         if generation != self.session_generation:
                             return
+                        # After any wait for the lock: the launches ahead of
+                        # this one have taken memory since it arrived.
+                        self.check_fork_pressure()
                         pid, work, result = await asyncio.to_thread(
                             self.template.fork, worker_id=route_id, sdk_socket_path=None,
                         )
@@ -474,6 +477,7 @@ class Launcher:
                         context["sdk_invocation_socket"] = self.solution_calls.path
                     work.put_nowait((child.execution_id, context))
                 response["pid"] = pid
+                reading["memory"] = self.memory_reading()
             elif action in ("agent_run", "agent_summary"):
                 handler = "agent.run" if action == "agent_run" else payload["handler"]
                 if handler not in ("agent.run", "agent.summarize", "agent.summarize_backfill"):
@@ -558,11 +562,20 @@ class Launcher:
             else:
                 raise ValueError("Unknown launcher command")
             if generation == self.session_generation:
-                await self.send({"reply": request["id"], "result": response})
+                await self.send({"reply": request["id"], "result": response, **reading})
         except Exception as exc:
             if generation == self.session_generation:
-                await self.send({"reply": request["id"], "error_type": type(exc).__name__,
-                                 "error": str(exc)})
+                refusal = {"reply": request["id"], "error_type": type(exc).__name__, "error": str(exc)}
+                if isinstance(exc, MemoryError):
+                    refusal["memory"] = self.memory_reading()
+                await self.send(refusal)
+
+    @staticmethod
+    def memory_reading() -> dict[str, Any]:
+        """Real memory now, sent with a launch reply so the API admits the
+        next run on it instead of on the monitor's last sample."""
+        current, limit = effective_memory_sample()
+        return {"current": current, "limit": limit, "pressure_ratio": memory_pressure_ratio()}
 
     def check_fork_pressure(self) -> None:
         """Refuse a fork while the launcher's memory is under pressure."""

@@ -670,6 +670,38 @@ def agent_templates():
 
 
 @pytest.mark.asyncio
+async def test_queued_launches_each_check_memory_when_they_fork_and_report_it() -> None:
+    """Launches wait for the template one by one; those ahead take memory."""
+    socket = Mock(send=AsyncMock())
+    launcher = _launcher(socket)
+    launcher.pressure_threshold = .85
+    ratio = [.5]
+
+    def fork(worker_id: str, sdk_socket_path: str | None) -> tuple[int, Any, Any]:
+        ratio[0] += .3
+        return 123, Mock(), Mock()
+
+    launcher.template = Mock(fork=fork)
+    commands = [
+        {"id": f"cmd-{index}", "action": "workflow", "payload": {
+            "execution_id": f"run-{index}", "route_id": f"route-{index}", "context": {},
+        }}
+        for index in range(3)
+    ]
+    with (
+        patch.object(launcher, "track_child"),
+        patch("src.worker.remote.launcher.effective_memory_sample", side_effect=lambda: (int(ratio[0] * 100), 100)),
+        patch("src.worker.remote.launcher.memory_pressure_ratio", side_effect=lambda: ratio[0]),
+    ):
+        await asyncio.gather(*(launcher.command(command, generation=1) for command in commands))
+
+    replies = {reply["reply"]: reply for reply in _sent(socket)}
+    assert [replies[f"cmd-{index}"].get("error_type") for index in range(3)] == [None, None, "MemoryError"]
+    assert all(reply["memory"]["limit"] == 100 for reply in replies.values())
+    assert replies["cmd-2"]["memory"]["pressure_ratio"] == pytest.approx(1.1)
+
+
+@pytest.mark.asyncio
 async def test_launcher_loads_both_templates_before_measuring_its_baseline(agent_templates) -> None:
     launcher = _launcher(Mock(send=AsyncMock()))
     launcher.helper = AsyncMock(return_value={})  # type: ignore[method-assign]

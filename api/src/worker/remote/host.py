@@ -117,7 +117,11 @@ class Bridge:
         self.hostname = hello["hostname"]
         self.execution_lane = hello.get("execution_lane", "normal")
         self.handlers = hello.get("handlers", LEGACY_EXECUTION_HANDLERS)
+        # The monitor's last sample: while it is recent, the launcher is also
+        # stopping runs that take too much memory.
         self.sample_at = time.monotonic()
+        # The last memory reading, from the monitor or a launch reply.
+        self.read_at = self.sample_at
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.jobs: dict[str, RemoteProcess] = {}
         self.platform_routes: dict[tuple[str, str], str] = {}
@@ -294,9 +298,18 @@ class Bridge:
             return None
         return self.admission.request_bytes(key)
 
+    def _read_memory(self, sample: dict[str, Any]) -> None:
+        self.current, self.limit = int(sample["current"]), int(sample["limit"])
+        self.pressure_ratio = float(sample["pressure_ratio"]) if "pressure_ratio" in sample else (
+            self.current / self.limit if self.limit > 0 else 1.0
+        )
+        self.read_at = time.monotonic()
+
     async def receive(self, event: dict[str, Any]) -> None:
         if "reply" in event:
             future = self.pending.get(event["reply"])
+            if "memory" in event:
+                self._read_memory(event["memory"])
             if future is not None and not future.done():
                 if "error" in event:
                     error = MemoryError if event.get("error_type") == "MemoryError" else RuntimeError
@@ -313,11 +326,8 @@ class Bridge:
             task.add_done_callback(self.results.discard)
             task.add_done_callback(_observe_task)
         elif event.get("event") == "sample":
-            self.current, self.limit = int(event["current"]), int(event["limit"])
-            self.pressure_ratio = float(event["pressure_ratio"]) if "pressure_ratio" in event else (
-                self.current / self.limit if self.limit > 0 else 1.0
-            )
-            self.sample_at = time.monotonic()
+            self._read_memory(event)
+            self.sample_at = self.read_at
             if self.pool is not None:
                 await self.pool.handle_event(event)
         elif event.get("event") == "inventory":
@@ -686,6 +696,13 @@ class ApiExecutor(PoolWorker):
             or limit <= 0
             or self.bridge.pressure_ratio >= self.settings.memory_pressure_threshold
         )
+
+    def _headroom(self) -> tuple[int, float]:
+        current, limit = self.bridge.memory()
+        if current < 0 or limit <= 0:
+            return 0, self.bridge.read_at
+        free = (self.settings.memory_pressure_threshold - self.bridge.pressure_ratio) * limit
+        return max(0, int(free)), self.bridge.read_at
 
     def _claims_open(self) -> bool:
         """Closed from a reconnect until that socket's inventory is

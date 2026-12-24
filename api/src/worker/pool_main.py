@@ -54,8 +54,10 @@ from src.jobs.summarize_worker import handle_summarize_message
 from src.services.memory_requests import (
     WORKFLOW_REQUEST_MARGIN_BYTES,
     MemoryBudget,
+    headroom_bytes,
     measure_budget,
     under_pressure,
+    workflow_request_is_measured,
 )
 from src.worker.admission import Admission
 from src.services.package_generation import (
@@ -312,6 +314,10 @@ class PoolWorker:
     def _under_pressure(self) -> bool:
         return under_pressure(self.settings.memory_pressure_threshold)
 
+    def _headroom(self) -> tuple[int, float]:
+        """Real memory left below the threshold, and when it was read."""
+        return headroom_bytes(self.settings.memory_pressure_threshold), time.monotonic()
+
     def _claims_open(self) -> bool:
         """Whether the executor may claim new work at all (memory aside)."""
         return True
@@ -440,6 +446,7 @@ class PoolWorker:
                 self.admission = Admission(
                     budget_bytes=self.budget.budget_bytes,
                     under_pressure=self._under_pressure,
+                    headroom=self._headroom,
                     running_workflow_ids=set,
                     workflow_growth=dict,
                     claims_open=self._claims_open,
@@ -449,6 +456,7 @@ class PoolWorker:
                 self.admission = Admission(
                     budget_bytes=self.budget.budget_bytes,
                     under_pressure=self._under_pressure,
+                    headroom=self._headroom,
                     running_workflow_ids=pool.active_execution_ids,
                     workflow_growth=pool.workflow_growth,
                     claims_open=self._claims_open,
@@ -583,7 +591,10 @@ class PoolWorker:
         """Reserve a canonical claim before its assignment transaction commits."""
         assert self.admission is not None
         if claim.handler == "workflow.execute":
-            self.admission.hold(str(claim.subject_id), claim.memory_request_bytes, workflow=True)
+            self.admission.hold(
+                str(claim.subject_id), claim.memory_request_bytes, workflow=True,
+                measured=workflow_request_is_measured(claim.memory_request_bytes),
+            )
         else:
             self.admission.hold(str(claim.dispatch_id), claim.memory_request_bytes)
 

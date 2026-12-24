@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from src.services.kubernetes_execution import KubernetesPolicy
-from src.services.memory_requests import MIB, MemoryBudget
+from src.services.memory_requests import DEFAULT_WORKFLOW_REQUEST_BYTES, MIB, MemoryBudget
 from src.services.service_claim import ServiceClaimLoop
 from src.worker import pool_main
 from src.worker.admission import Admission
@@ -43,6 +43,7 @@ def _worker_with_pool(
     worker.admission = Admission(
         budget_bytes=budget,
         under_pressure=lambda: False,
+        headroom=lambda: (0, 0.0),
         running_workflow_ids=pool.active_execution_ids,
         workflow_growth=pool.workflow_growth,
     )
@@ -380,6 +381,24 @@ async def _run_to_routed(worker: PoolWorker, claim: PoolClaim) -> None:
     worker._reserve_claim(claim)
     worker._start(claim)
     await asyncio.gather(*worker._tasks["workflow.execute"])
+
+
+@pytest.mark.parametrize(
+    ("claim", "unpaced"),
+    [
+        (_workflow_claim(str(uuid4()), 20 * MIB), True),
+        (_workflow_claim(str(uuid4()), DEFAULT_WORKFLOW_REQUEST_BYTES), False),
+        (_agent_claim(20 * MIB), False),
+    ],
+    ids=["measured workflow", "never-measured workflow", "agent run"],
+)
+def test_only_measured_workflow_claims_may_start_without_a_pause(claim: PoolClaim, unpaced: bool) -> None:
+    worker = _worker_with_pool()
+    worker.admission._headroom = lambda: (GIB, 0.0)  # type: ignore[union-attr]
+
+    worker._reserve_claim(claim)
+
+    assert worker.admission._room_to_land() is unpaced  # type: ignore[union-attr]
 
 
 def test_a_failed_task_start_releases_its_precommitted_reservation(monkeypatch) -> None:  # type: ignore[no-untyped-def]
