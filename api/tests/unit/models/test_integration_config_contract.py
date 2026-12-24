@@ -3,6 +3,8 @@ Contract tests for IntegrationConfig API models
 Tests Pydantic validation rules for request/response models
 """
 
+from datetime import datetime, timezone
+
 import pytest
 from pydantic import ValidationError
 
@@ -154,3 +156,23 @@ class TestIntegrationConfigResponse:
         required_fields = {"updated_at", "updated_by"}
         missing_fields = {e["loc"][0] for e in errors if e["type"] == "missing"}
         assert required_fields.issubset(missing_fields)
+
+    def test_integration_config_json_serialization(self):
+        """Test that integration config can be serialized to JSON mode"""
+        config = IntegrationConfig(
+            type=IntegrationType.MSGRAPH,
+            enabled=True,
+            settings={
+                "tenant_id": "12345678-1234-1234-1234-123456789012",
+                "client_id": "87654321-4321-4321-4321-210987654321",
+                "client_secret_config_key": "org-123-msgraph-secret"
+            },
+            updated_at=datetime.now(timezone.utc),
+            updated_by="user-123"
+        )
+
+        config_dict = config.model_dump(mode="json")
+        assert isinstance(config_dict["updated_at"], str)  # datetime -> ISO string
+        assert config_dict["type"] == "msgraph"  # Enum -> string value
+
+
