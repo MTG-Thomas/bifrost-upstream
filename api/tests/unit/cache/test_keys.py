@@ -10,9 +10,7 @@ from src.core.cache.keys import (
     CONFIG_CACHE_COMPLETE_FIELD,
     TTL_CONFIG,
     TTL_EXECUTION_LOGS,
-    TTL_FORMS,
     TTL_ORGS,
-    TTL_ROLES,
     config_cache_field,
     config_hash_key,
     config_hash_key_versioned,
@@ -175,14 +173,6 @@ class TestTTLConstants:
     def test_ttl_config(self):
         """Config TTL is 5 minutes."""
         assert TTL_CONFIG == 300
-
-    def test_ttl_forms(self):
-        """Forms TTL is 10 minutes."""
-        assert TTL_FORMS == 600
-
-    def test_ttl_roles(self):
-        """Roles TTL is 10 minutes."""
-        assert TTL_ROLES == 600
 
     def test_ttl_execution_logs(self):
         """Execution log streams expire after seven days at most."""

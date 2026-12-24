@@ -11,10 +11,8 @@ import pytest
 from src.core.cache.invalidation import (
     cleanup_execution_cache,
     invalidate_all_config,
-    invalidate_all_orgs,
     invalidate_config,
     invalidate_form,
-    invalidate_form_assignment,
     invalidate_org,
     invalidate_role,
     invalidate_role_forms,
@@ -200,14 +198,6 @@ class TestFormInvalidation:
 
             assert mock_redis.delete.call_count == 1
 
-    @pytest.mark.asyncio
-    async def test_invalidate_form_assignment(self, mock_redis):
-        """invalidate_form_assignment delegates to invalidate_form."""
-        with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
-            await invalidate_form_assignment("org-789", "form-xyz")
-
-            assert mock_redis.delete.call_count == 2
-
 
 class TestRoleInvalidation:
     """Tests for role cache invalidation."""
@@ -281,32 +271,6 @@ class TestOrgInvalidation:
 
             # org key + orgs list
             assert mock_redis.delete.call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_invalidate_all_orgs(self, mock_redis):
-        """invalidate_all_orgs deletes list and scans for org keys."""
-        with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
-            await invalidate_all_orgs()
-
-            # At least the list key
-            assert mock_redis.delete.call_count >= 1
-
-    @pytest.mark.asyncio
-    async def test_invalidate_all_orgs_with_keys(self, mock_redis):
-        """invalidate_all_orgs deletes all found org keys."""
-
-        async def org_keys_iter():
-            yield "bifrost:global:orgs:org-1"
-            yield "bifrost:global:orgs:org-2"
-            yield "bifrost:global:orgs:org-3"
-
-        mock_redis.scan_iter = lambda pattern: org_keys_iter()
-
-        with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
-            await invalidate_all_orgs()
-
-            # list key + 3 org keys
-            assert mock_redis.delete.call_count == 4
 
 
 class TestExecutionCleanup:
