@@ -37,7 +37,11 @@ memory, is what limits workflows today.
    250 ms). Once it holds two pieces of work, an executor waits for the last
    run to reach its child and 100 ms more before claiming again, so the
    real-memory check sees what the last start did (Temporal's
-   `rampThrottle`). Every kind of work claims through one serialized gate
+   `rampThrottle`). It puts that wait off while real memory has 256 MiB free
+   for every run that started within a second of the last reading, there are
+   fewer than five of them, and all have a measured request. Without that
+   room, the next claim first waits out the pauses put off in the last
+   second. Every kind of work claims through one serialized gate
    (`src/worker/admission.py`): read the free budget, claim, hold.
 4. **No count caps.** `max_workers`, `max_concurrency`, the summary slots,
    `pool_worker_slots` and the platform-job slots stop being capacity.

@@ -115,6 +115,19 @@ async def test_a_child_that_exits_without_an_outcome_ends_its_run(announce) -> N
     assert "killed by signal 9" in error
 
 
+async def test_an_exit_error_is_recorded_without_characters_the_database_refuses(announce) -> None:
+    launcher = Launcher()
+    consumer = RemoteAgentConsumer(launcher, worker_id=LEASE.worker_id)
+
+    waiting, route_id = await _launch(consumer, launcher, _body())
+    await consumer.handle_exit({
+        "event": "agent_exit", "route_id": route_id, "ok": False, "error": "bad reply: a\x00b",
+    })
+    await asyncio.wait_for(waiting, 1)
+
+    assert announce.await_args.args[1].endswith("bad reply: a\N{REPLACEMENT CHARACTER}b")
+
+
 async def test_a_launch_refused_for_memory_hands_the_run_back(announce, monkeypatch) -> None:
     release = AsyncMock()
     monkeypatch.setattr(agent_route, "release_agent_run", release)
@@ -470,7 +483,7 @@ async def test_an_adopted_child_holds_its_memory_and_counts_as_a_run_until_it_ex
     executor = ApiExecutor(bridge, LEASE.worker_id)
     consumer = executor._make_agent_consumer()
     executor.admission = Admission(
-        budget_bytes=512 * MIB, under_pressure=lambda: False,
+        budget_bytes=512 * MIB, under_pressure=lambda: False, headroom=lambda: (0, 0.0),
         running_workflow_ids=set, workflow_growth=dict,
     )
     run_id = uuid4()
@@ -487,6 +500,24 @@ async def test_an_adopted_child_holds_its_memory_and_counts_as_a_run_until_it_ex
     assert executor.admission.held_bytes() == 0
     assert executor.active_runs() == 0
     announce.assert_not_awaited()
+
+
+async def test_an_adopted_workflow_run_keeps_the_pause_between_starts() -> None:
+    """How much of its memory an adopted run has taken yet is unknown."""
+    bridge = _bridge()
+    executor = ApiExecutor(bridge, LEASE.worker_id)
+    bridge.agents = executor._make_agent_consumer()
+    executor.admission = Admission(
+        budget_bytes=512 * MIB, under_pressure=lambda: False, headroom=lambda: (1 << 40, 0.0),
+        running_workflow_ids=lambda: {"adopted"}, workflow_growth=dict,
+    )
+    assert executor.admission._room_to_land()
+
+    await executor._apply_reconciled_snapshot({
+        "workflow_requests": {"adopted": 20 * MIB}, "services": [], "platform_jobs": [], "agent_runs": {},
+    })
+
+    assert not executor.admission._room_to_land()
 
 
 async def test_a_drain_past_its_grace_ends_live_agent_runs_before_retiring(announce, monkeypatch) -> None:
@@ -545,6 +576,7 @@ async def test_a_reconnected_launcher_gets_no_work_until_its_inventory_is_reconc
     executor._boot_packages_current = True
     executor.admission = Admission(
         budget_bytes=512 * MIB, under_pressure=executor._under_pressure,
+        headroom=executor._headroom,
         running_workflow_ids=set, workflow_growth=dict, claims_open=executor._claims_open,
     )
     bridge.agents = executor._agent_consumer = consumer = RemoteAgentConsumer(

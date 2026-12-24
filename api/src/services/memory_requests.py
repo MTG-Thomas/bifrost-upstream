@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import BigInteger, case, cast, func, update
+from sqlalchemy import BigInteger, bindparam, case, cast, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.orm.workflows import Workflow
@@ -70,6 +70,29 @@ def workflow_request_bytes(
     return learned_memory_bytes + WORKFLOW_REQUEST_MARGIN_BYTES
 
 
+_workflows = Workflow.__table__.c
+_learned = _workflows.learned_memory_bytes
+_learned_hash = _workflows.learned_memory_code_hash
+_growth = bindparam("growth", type_=_learned.type)
+_code = bindparam("code", type_=_learned_hash.type)
+_RECORD_PEAK_GROWTH = (
+    update(Workflow.__table__)
+    .where(_workflows.id == bindparam("workflow", type_=_workflows.id.type))
+    .values(
+        learned_memory_bytes=case(
+            (
+                _learned.is_(None)
+                | (_code.is_not(None) & _learned_hash.is_distinct_from(_code))
+                | (_learned <= _growth),
+                _growth,
+            ),
+            else_=_learned - (_learned - _growth) / LEARNED_DECAY,
+        ),
+        learned_memory_code_hash=func.coalesce(_code, _learned_hash),
+    )
+)
+
+
 async def record_peak_growth(
     session: AsyncSession, workflow_id: UUID, growth_bytes: int, code_hash: str | None
 ) -> None:
@@ -80,19 +103,8 @@ async def record_peak_growth(
     version: the first run of changed code (``code_hash``) replaces it, so
     a fixed memory problem is forgotten at once. One primary-key update.
     """
-    learned = Workflow.learned_memory_bytes
-    learned_hash = Workflow.learned_memory_code_hash
-    new_code = learned_hash.is_distinct_from(code_hash) if code_hash is not None else False
     await session.execute(
-        update(Workflow)
-        .where(Workflow.id == workflow_id)
-        .values(
-            learned_memory_bytes=case(
-                (learned.is_(None) | new_code | (learned <= growth_bytes), growth_bytes),
-                else_=learned - (learned - growth_bytes) / LEARNED_DECAY,
-            ),
-            learned_memory_code_hash=func.coalesce(code_hash, learned_hash),
-        )
+        _RECORD_PEAK_GROWTH, {"workflow": workflow_id, "growth": growth_bytes, "code": code_hash}
     )
 
 
@@ -168,6 +180,21 @@ def under_pressure(threshold: float) -> bool:
     return memory_ratio() > threshold
 
 
+def workflow_request_is_measured(request_bytes: int) -> bool:
+    """Whether a dispatched request came from the workflow's own runs or its
+    declared setting. One that happens to equal the default counts as assumed."""
+    return request_bytes != DEFAULT_WORKFLOW_REQUEST_BYTES
+
+
+def headroom_bytes(threshold: float) -> int:
+    """Real memory left below ``threshold`` of the container's limit, or of
+    the host's memory when the container has no limit."""
+    from src.services.execution.memory_monitor import get_cgroup_memory
+
+    _, limit = get_cgroup_memory()
+    return max(0, int((threshold - memory_ratio()) * (limit if limit > 0 else host_memory_bytes())))
+
+
 __all__ = [
     "AGENT_RUN_REQUEST_BYTES",
     "JOB_BASELINE_ESTIMATE_BYTES",
@@ -179,6 +206,7 @@ __all__ = [
     "MemoryBudget",
     "SUMMARY_REQUEST_BYTES",
     "WORKFLOW_REQUEST_MARGIN_BYTES",
+    "headroom_bytes",
     "host_memory_bytes",
     "measure_budget",
     "record_peak_growth",
@@ -186,5 +214,6 @@ __all__ = [
     "memory_ratio",
     "under_pressure",
     "workflow_request_bytes",
+    "workflow_request_is_measured",
     "workflow_request_sql",
 ]

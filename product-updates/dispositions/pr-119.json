@@ -1,0 +1,12 @@
+{
+  "key": "pr:119",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Reliability fix: a run whose result the database refuses now ends as failed instead of stopping its worker. Restores expected behaviour.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/119"
+    ]
+  }
+}

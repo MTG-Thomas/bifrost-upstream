@@ -15,7 +15,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, TimeoutError as SQLAlchemyTimeoutError
 from starlette.websockets import WebSocketState
 
@@ -36,7 +36,13 @@ from src.services.worker_pool.claims import (
 )
 from src.worker.pool_main import PoolWorker
 from src.worker.remote.agent_route import AgentRoute, RemoteAgentConsumer
-from src.worker.remote.fencing import LeaseRef, current_remote_lease_ref, fence_remote_owner, remote_owner_context
+from src.worker.remote.fencing import (
+    LeaseRef,
+    current_remote_lease_ref,
+    fence_owner_lease,
+    fence_remote_owner,
+    remote_owner_context,
+)
 from src.worker.remote.ownership import (
     DEFAULT_OWNER_LEASE_SECONDS,
     RemoteOwnerLease,
@@ -57,7 +63,7 @@ from src.worker.remote.protocol import (
     hello_credential_protocol,
     hello_execution_handlers,
     nonce_digest,
-    fragment,
+    frames,
     verify_hello,
 )
 
@@ -117,7 +123,11 @@ class Bridge:
         self.hostname = hello["hostname"]
         self.execution_lane = hello.get("execution_lane", "normal")
         self.handlers = hello.get("handlers", LEGACY_EXECUTION_HANDLERS)
+        # The monitor's last sample: while it is recent, the launcher is also
+        # stopping runs that take too much memory.
         self.sample_at = time.monotonic()
+        # The last memory reading, from the monitor or a launch reply.
+        self.read_at = self.sample_at
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.jobs: dict[str, RemoteProcess] = {}
         self.platform_routes: dict[tuple[str, str], str] = {}
@@ -172,8 +182,8 @@ class Bridge:
                         payload={"id": request_id, "action": action, "payload": payload},
                     )
                     sent = 0
-                    for frame in fragment(message):
-                        await self.socket.send_text(frame.to_json())
+                    for frame in frames(message):
+                        await self.socket.send_text(frame)
                         sent += 1
                     self._sequence += sent
             except (WebSocketDisconnect, OSError, RuntimeError) as exc:
@@ -197,17 +207,14 @@ class Bridge:
                     raise ConnectionError("Remote session was replaced before ACK")
                 await stack.enter_async_context(asyncio.timeout(DEFAULT_OWNER_LEASE_SECONDS))
                 db = await stack.enter_async_context(get_db_context())
-                with remote_owner_context(LeaseRef(lease)):
-                    if not await fence_remote_owner(db):
-                        raise ConnectionError("Remote ownership was lost before ACK")
                 # Hold the ownership row lock through send, serializing ACK
                 # with cross-API takeover. Bound a slow transport by the DB's
                 # remaining lease, measured conservatively before the read.
                 reading_at = time.monotonic()
-                seconds = await db.scalar(select(func.extract(
-                    "epoch", ExecutionWorker.remote_owner_lease_expires_at - func.clock_timestamp()
-                )).where(ExecutionWorker.id == lease.worker_id))
-                remaining = float(seconds or 0) - (time.monotonic() - reading_at)
+                seconds = await fence_owner_lease(db, lease)
+                if seconds is None:
+                    raise ConnectionError("Remote ownership was lost before ACK")
+                remaining = seconds - (time.monotonic() - reading_at)
                 if remaining <= 0:
                     raise ConnectionError("Remote lease expired before ACK")
                 if self.lease != lease or self.socket is not socket:
@@ -294,9 +301,20 @@ class Bridge:
             return None
         return self.admission.request_bytes(key)
 
+    def _read_memory(self, sample: dict[str, Any]) -> None:
+        self.current, self.limit = int(sample["current"]), int(sample["limit"])
+        self.pressure_ratio = float(sample["pressure_ratio"]) if "pressure_ratio" in sample else (
+            self.current / self.limit if self.limit > 0 else 1.0
+        )
+        self.read_at = time.monotonic()
+        if self.admission is not None:
+            self.admission.pressured()
+
     async def receive(self, event: dict[str, Any]) -> None:
         if "reply" in event:
             future = self.pending.get(event["reply"])
+            if "memory" in event:
+                self._read_memory(event["memory"])
             if future is not None and not future.done():
                 if "error" in event:
                     error = MemoryError if event.get("error_type") == "MemoryError" else RuntimeError
@@ -313,11 +331,8 @@ class Bridge:
             task.add_done_callback(self.results.discard)
             task.add_done_callback(_observe_task)
         elif event.get("event") == "sample":
-            self.current, self.limit = int(event["current"]), int(event["limit"])
-            self.pressure_ratio = float(event["pressure_ratio"]) if "pressure_ratio" in event else (
-                self.current / self.limit if self.limit > 0 else 1.0
-            )
-            self.sample_at = time.monotonic()
+            self._read_memory(event)
+            self.sample_at = self.read_at
             if self.pool is not None:
                 await self.pool.handle_event(event)
         elif event.get("event") == "inventory":
@@ -480,7 +495,7 @@ class Bridge:
         elif self.pool is None:
             return False
         else:
-            deliver = self.pool.handle_event
+            deliver = self._deliver_result
 
         # Completion may call SDK/Redis/DB or send a new command. Never
         # block this receiver, which must also deliver command replies. The
@@ -517,6 +532,11 @@ class Bridge:
 
         task.add_done_callback(reconnect_on_failure)
         return True
+
+    async def _deliver_result(self, event: dict[str, Any]) -> None:
+        await self.pool.handle_event(event)
+        if self.admission is not None:
+            self.admission.workflow_ended()
 
     def replace_socket(self, socket: WebSocket, lease: RemoteOwnerLease) -> None:
         """Fence the old socket while preserving the launcher's live routes."""
@@ -686,6 +706,13 @@ class ApiExecutor(PoolWorker):
             or limit <= 0
             or self.bridge.pressure_ratio >= self.settings.memory_pressure_threshold
         )
+
+    def _headroom(self) -> tuple[int, float]:
+        current, limit = self.bridge.memory()
+        if current < 0 or limit <= 0:
+            return 0, self.bridge.read_at
+        free = (self.settings.memory_pressure_threshold - self.bridge.pressure_ratio) * limit
+        return max(0, int(free)), self.bridge.read_at
 
     def _claims_open(self) -> bool:
         """Closed from a reconnect until that socket's inventory is
