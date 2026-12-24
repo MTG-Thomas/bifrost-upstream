@@ -41,7 +41,7 @@ class TestConfigInvalidation:
             await invalidate_config("org-123", "api_key")
 
         mock_redis.incr.assert_awaited_once_with("bifrost:org:org-123:config_version")
-        mock_redis.delete.assert_awaited_once()
+        mock_redis.delete.assert_awaited_once_with("bifrost:org:org-123:config:api_key")
 
     @pytest.mark.asyncio
     async def test_invalidate_config_all_keys(self, mock_redis):
@@ -58,7 +58,7 @@ class TestConfigInvalidation:
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_config(None, "global_setting")
 
-        mock_redis.delete.assert_awaited_once()
+        mock_redis.delete.assert_awaited_once_with("bifrost:global:config:global_setting")
         mock_redis.incr.assert_awaited_once_with("bifrost:config:global_version")
 
     @pytest.mark.asyncio
@@ -198,7 +198,7 @@ class TestFormInvalidation:
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_form("org-456", form_id=None)
 
-            assert mock_redis.delete.call_count == 1
+        mock_redis.delete.assert_awaited_once_with("bifrost:org:org-456:forms")
 
     @pytest.mark.asyncio
     async def test_invalidate_form_assignment(self, mock_redis):
@@ -206,7 +206,10 @@ class TestFormInvalidation:
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_form_assignment("org-789", "form-xyz")
 
-            assert mock_redis.delete.call_count == 2
+        assert mock_redis.delete.await_args_list == [
+            call("bifrost:org:org-789:forms"),
+            call("bifrost:org:org-789:forms:form-xyz"),
+        ]
 
 
 class TestRoleInvalidation:
@@ -227,8 +230,12 @@ class TestRoleInvalidation:
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_role("org-123", "role-abc")
 
-            # hash + role + role_users + role_forms
-            assert mock_redis.delete.call_count == 4
+        assert mock_redis.delete.await_args_list == [
+            call("bifrost:org:org-123:roles"),
+            call("bifrost:org:org-123:roles:role-abc"),
+            call("bifrost:org:org-123:roles:role-abc:users"),
+            call("bifrost:org:org-123:roles:role-abc:forms"),
+        ]
 
     @pytest.mark.asyncio
     async def test_invalidate_role_all_roles(self, mock_redis):
@@ -236,7 +243,7 @@ class TestRoleInvalidation:
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_role("org-456", role_id=None)
 
-            assert mock_redis.delete.call_count == 1
+        mock_redis.delete.assert_awaited_once_with("bifrost:org:org-456:roles")
 
     @pytest.mark.asyncio
     async def test_invalidate_role_users(self, mock_redis):
@@ -265,12 +272,6 @@ class TestOrgInvalidation:
         """Create mock async Redis client."""
         mock_r = AsyncMock()
         mock_r.delete = AsyncMock()
-
-        async def empty_iter():
-            return
-            yield
-
-        mock_r.scan_iter = lambda pattern: empty_iter()
         return mock_r
 
     @pytest.mark.asyncio
@@ -279,34 +280,32 @@ class TestOrgInvalidation:
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_org("org-123")
 
-            # org key + orgs list
-            assert mock_redis.delete.call_count == 2
+        assert mock_redis.delete.await_args_list == [
+            call("bifrost:global:orgs:org-123"),
+            call("bifrost:global:orgs:_list"),
+        ]
 
     @pytest.mark.asyncio
     async def test_invalidate_all_orgs(self, mock_redis):
-        """invalidate_all_orgs deletes list and scans for org keys."""
-        with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
-            await invalidate_all_orgs()
+        """invalidate_all_orgs deletes the list and every org key the scan finds."""
+        scanned = []
 
-            # At least the list key
-            assert mock_redis.delete.call_count >= 1
-
-    @pytest.mark.asyncio
-    async def test_invalidate_all_orgs_with_keys(self, mock_redis):
-        """invalidate_all_orgs deletes all found org keys."""
-
-        async def org_keys_iter():
+        async def org_keys(pattern):
+            scanned.append(pattern)
             yield "bifrost:global:orgs:org-1"
             yield "bifrost:global:orgs:org-2"
-            yield "bifrost:global:orgs:org-3"
 
-        mock_redis.scan_iter = lambda pattern: org_keys_iter()
+        mock_redis.scan_iter = org_keys
 
         with patch("src.core.cache.invalidation.get_shared_redis", return_value=mock_redis):
             await invalidate_all_orgs()
 
-            # list key + 3 org keys
-            assert mock_redis.delete.call_count == 4
+        assert scanned == ["bifrost:global:orgs:*"]
+        assert mock_redis.delete.await_args_list == [
+            call("bifrost:global:orgs:_list"),
+            call("bifrost:global:orgs:org-1"),
+            call("bifrost:global:orgs:org-2"),
+        ]
 
 
 class TestExecutionCleanup:

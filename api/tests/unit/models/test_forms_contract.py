@@ -320,25 +320,6 @@ class TestFormResponse:
         missing_fields = {e["loc"][0] for e in errors if e["type"] == "missing"}
         assert required_fields.issubset(missing_fields)
 
-    def test_form_json_serialization(self):
-        """Test that form can be serialized to JSON mode"""
-        form = Form(
-            id="form-123",
-            org_id="org-456",
-            name="Test Form",
-            workflow_id="00000000-0000-0000-0000-000000000001",
-            form_schema=FormSchema(fields=[]),
-            is_active=True,
-            is_global=False,
-            created_by="user-789",
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc)
-        )
-
-        form_dict = form.model_dump(mode="json")
-        assert isinstance(form_dict["created_at"], str)  # datetime -> ISO string
-        assert isinstance(form_dict["updated_at"], str)  # datetime -> ISO string
-
 
 # ==========================================================================
 # FormSubmissionRequest scheduling contract

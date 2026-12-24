@@ -184,7 +184,14 @@ class TestInvalidateDataProvider:
             mock_get_redis.return_value.__aexit__ = AsyncMock(return_value=None)
 
             await invalidate_data_provider("org-123", "workflow-123", {"id": 1})
-            mock_redis.delete.assert_called_once()
+
+        param_hash = compute_param_hash({"id": 1})
+        assert mock_redis.scan.await_args.kwargs["match"] == (
+            f"bifrost:v3:org:org-123:dp:workflow-123:*:{param_hash}"
+        )
+        mock_redis.delete.assert_awaited_once_with(
+            "bifrost:v3:org:org-123:dp:workflow-123:authority-a:abc123"
+        )
 
     @pytest.mark.asyncio
     async def test_invalidate_all_for_provider(self):
@@ -201,5 +208,11 @@ class TestInvalidateDataProvider:
             mock_get_redis.return_value.__aexit__ = AsyncMock(return_value=None)
 
             await invalidate_data_provider("org-123", "workflow-123", None)
-            mock_redis.scan.assert_called()
-            mock_redis.delete.assert_called()
+
+        assert mock_redis.scan.await_args.kwargs["match"] == (
+            "bifrost:v3:org:org-123:dp:workflow-123:*"
+        )
+        mock_redis.delete.assert_awaited_once_with(
+            "bifrost:v3:org:org-123:dp:workflow-123:authority-a:abc123",
+            "bifrost:v3:org:org-123:dp:workflow-123:authority-b:def456",
+        )
