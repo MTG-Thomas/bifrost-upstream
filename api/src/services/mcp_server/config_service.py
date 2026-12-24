@@ -212,14 +212,9 @@ async def get_mcp_config_cached(session: AsyncSession) -> MCPConfig:
     global _cache
 
     now = datetime.now(timezone.utc)
-    if _cache is not None:
-        cached_at, config = _cache
-        if (now - cached_at).total_seconds() < _CACHE_TTL_SECONDS:
-            return config
-
-    config = await MCPConfigService(session).get_config()
-    _cache = (now, config)
-    return config
+    if _cache is None or (now - _cache[0]).total_seconds() >= _CACHE_TTL_SECONDS:
+        _cache = (now, await MCPConfigService(session).get_config())
+    return _cache[1]
 
 
 def invalidate_mcp_config_cache() -> None:
