@@ -10,7 +10,6 @@ import pytest
 from pydantic import ValidationError
 
 from src.models import (
-    CreateFormRequest,
     DataProviderInputConfig,
     DataProviderInputMode,
     FileUploadRequest,
@@ -20,7 +19,7 @@ from src.models import (
     UploadedFileMetadata,
 )
 # Import Pydantic models from contracts (not ORM models)
-from src.models.contracts.forms import Form, FormField
+from src.models.contracts.forms import FormCreate, FormField, FormPublic
 
 
 
@@ -155,7 +154,7 @@ class TestEnhancedFormIntegration:
     def test_form_with_context_and_visibility(self):
         """Test form with workflow, query params, and field visibility"""
         licenses_provider_id = UUID("550e8400-e29b-41d4-a716-446655440030")
-        request = CreateFormRequest(
+        request = FormCreate(
             name="Advanced Dynamic Form",
             workflow_id="550e8400-e29b-41d4-a716-446655440000",
             form_schema=FormSchema(
@@ -187,15 +186,16 @@ class TestEnhancedFormIntegration:
         )
         assert request.workflow_id == "550e8400-e29b-41d4-a716-446655440000"
         assert request.allowed_query_params == ["customer_id", "source"]
-        assert len(request.form_schema.fields) == 3
-        assert request.form_schema.fields[1].visibility_expression == "context.field.customer_type === 'enterprise'"
-        assert request.form_schema.fields[2].visibility_expression == "context.workflow.has_licenses === true"
+        schema = request.form_schema
+        assert isinstance(schema, FormSchema)
+        assert len(schema.fields) == 3
+        assert schema.fields[1].visibility_expression == "context.field.customer_type === 'enterprise'"
+        assert schema.fields[2].visibility_expression == "context.workflow.has_licenses === true"
 
     def test_complete_form_response_with_enhancements(self):
-        """Test Form response model with all enhanced features"""
-        form = Form(
-            id="form-enhanced-123",
-            org_id="org-456",
+        """Test FormPublic response model with all enhanced features"""
+        form = FormPublic(
+            id=UUID("550e8400-e29b-41d4-a716-446655440099"),
             name="Enhanced Form",
             description="Form with all new features",
             workflow_id="550e8400-e29b-41d4-a716-446655440000",
@@ -227,8 +227,6 @@ class TestEnhancedFormIntegration:
                 ]
             ),
             is_active=True,
-            is_global=False,
-            created_by="user-789",
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
             allowed_query_params=["customer_id", "requires_date"]
@@ -237,19 +235,21 @@ class TestEnhancedFormIntegration:
         # Verify all enhanced features are preserved
         assert form.workflow_id == "550e8400-e29b-41d4-a716-446655440000"
         assert form.allowed_query_params == ["customer_id", "requires_date"]
-        assert len(form.form_schema.fields) == 3
+        schema = form.form_schema
+        assert isinstance(schema, FormSchema)
+        assert len(schema.fields) == 3
 
         # Verify new field types
-        assert form.form_schema.fields[0].type == FormFieldType.MARKDOWN
-        assert form.form_schema.fields[1].type == FormFieldType.DATETIME
-        assert form.form_schema.fields[2].type == FormFieldType.FILE
+        assert schema.fields[0].type == FormFieldType.MARKDOWN
+        assert schema.fields[1].type == FormFieldType.DATETIME
+        assert schema.fields[2].type == FormFieldType.FILE
 
         # Verify field-specific features
-        assert form.form_schema.fields[0].content is not None
-        assert form.form_schema.fields[1].visibility_expression is not None
-        assert form.form_schema.fields[2].multiple is True
-        assert form.form_schema.fields[2].allowed_types == ["application/pdf"]
-        assert form.form_schema.fields[2].max_size_mb == 50
+        assert schema.fields[0].content is not None
+        assert schema.fields[1].visibility_expression is not None
+        assert schema.fields[2].multiple is True
+        assert schema.fields[2].allowed_types == ["application/pdf"]
+        assert schema.fields[2].max_size_mb == 50
 
 
 class TestDataProviderInputsValidation:
@@ -366,7 +366,7 @@ class TestDataProviderInputsValidation:
         github_repos_provider_id = UUID("550e8400-e29b-41d4-a716-446655440010")
         github_branches_provider_id = UUID("550e8400-e29b-41d4-a716-446655440020")
 
-        request = CreateFormRequest(
+        request = FormCreate(
             name="Form with Data Provider Inputs",
             workflow_id="550e8400-e29b-41d4-a716-446655440001",
             form_schema=FormSchema(
@@ -411,22 +411,24 @@ class TestDataProviderInputsValidation:
             )
         )
 
-        assert len(request.form_schema.fields) == 3
+        schema = request.form_schema
+        assert isinstance(schema, FormSchema)
+        assert len(schema.fields) == 3
 
         # First field has no data provider
-        assert request.form_schema.fields[0].data_provider_id is None
-        assert request.form_schema.fields[0].data_provider_inputs is None
+        assert schema.fields[0].data_provider_id is None
+        assert schema.fields[0].data_provider_inputs is None
 
         # Second field has data provider with 1 input
-        assert request.form_schema.fields[1].data_provider_id == github_repos_provider_id
-        inputs1 = request.form_schema.fields[1].data_provider_inputs
+        assert schema.fields[1].data_provider_id == github_repos_provider_id
+        inputs1 = schema.fields[1].data_provider_inputs
         assert inputs1 is not None
         assert len(inputs1) == 1
         assert "token" in inputs1
 
         # Third field has data provider with 2 inputs
-        assert request.form_schema.fields[2].data_provider_id == github_branches_provider_id
-        inputs2 = request.form_schema.fields[2].data_provider_inputs
+        assert schema.fields[2].data_provider_id == github_branches_provider_id
+        inputs2 = schema.fields[2].data_provider_inputs
         assert inputs2 is not None
         assert len(inputs2) == 2
         assert "token" in inputs2
