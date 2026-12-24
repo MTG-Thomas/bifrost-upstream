@@ -93,7 +93,8 @@ class TestAsyncLogFunctions:
         channel, payload = mock_redis.publish.await_args.args
         message = json.loads(payload)
         assert channel == f"bifrost:execution:{exec_id}"
-        assert message.pop("timestamp")
+        timestamp = message.pop("timestamp")
+        assert timestamp
         assert message == {
             "type": "execution_log",
             "executionId": exec_id,
