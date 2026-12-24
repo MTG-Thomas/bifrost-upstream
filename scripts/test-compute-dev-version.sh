@@ -66,6 +66,10 @@ run_test "two-component tag fails loudly" \
   'git commit --allow-empty -m init -q && git tag v0.7' \
   '' 1
 
+run_test "a newer tag that is not a version is skipped" \
+  'GIT_AUTHOR_DATE=@1000000000 GIT_COMMITTER_DATE=@1000000000 git commit --allow-empty -m init -q && git tag v0.8.0 && GIT_AUTHOR_DATE=@1000000001 GIT_COMMITTER_DATE=@1000000001 git commit --allow-empty -m c1 -q && git tag runtime-11ade0a1' \
+  '0.8.1-dev.1000000001' 0
+
 run_test "non-v prefixed tag is ignored, falls back" \
   'git commit --allow-empty -m init -q && git tag 1.0.0' \
   '' 1

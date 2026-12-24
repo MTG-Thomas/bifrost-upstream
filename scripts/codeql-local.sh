@@ -64,6 +64,7 @@ sarif="${sarif:-$scratch/results.sarif}"
 threads="${BIFROST_CODEQL_THREADS:-2}"
 "$codeql" database create "$scratch/db" --source-root="$PWD" --language="$language" \
     --build-mode=none --threads="$threads" --codescanning-config=.github/codeql/codeql-config.yml --quiet
-"$codeql" database analyze "$scratch/db" --threads="$threads" --format=sarif-latest \
+# The 2 GB default runs out of memory on this repository's Python code.
+"$codeql" database analyze "$scratch/db" --threads="$threads" --ram=4096 --format=sarif-latest \
     --output="$sarif" --quiet
 python3 scripts/codeql_changed_lines.py --sarif "$sarif" --base "$base" --query "$query" "${fail[@]}"
