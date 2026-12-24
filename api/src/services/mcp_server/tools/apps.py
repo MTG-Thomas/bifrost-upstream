@@ -441,41 +441,6 @@ async def bifrost_app_dependencies_update(
     return success_result(display_text, {"dependencies": deps, "app_id": app_id})
 
 
-async def get_app_schema(context: Any) -> ToolResult:  # noqa: ARG001
-    """Get application schema documentation for code-based apps."""
-    from src.models.contracts.applications import (
-        ApplicationCreate,
-        ApplicationUpdate,
-    )
-    from src.services.mcp_server.schema_utils import models_to_markdown
-
-    app_models = models_to_markdown([
-        (ApplicationCreate, "ApplicationCreate (for creating apps)"),
-        (ApplicationUpdate, "ApplicationUpdate (for updating apps)"),
-    ], "Application Models")
-
-    overview = r"""# App Authoring
-
-`bifrost_app_create` creates an independently managed `standalone_v2` App
-record. Its source is never stored under `_repo/`, and this MCP surface does
-not implement an alternate deployment transport.
-
-## V2 lifecycle
-
-1. Create or clone a local Vite project.
-2. Run `bifrost app bind <app-id> <path>` to bind it to the App created here.
-3. Run `bifrost app deploy <path>` to use the canonical deploy job and its
-   existing authorization checks.
-
-`bifrost_app_publish`, `push_files`, `bifrost_app_replace`, and the inline
-compiler are legacy `inline_v1` maintenance operations. They do not author or
-deploy the V2 Apps created by this tool.
-"""
-
-    schema_doc = overview + app_models
-    return success_result("App Builder schema documentation", {"schema": schema_doc})
-
-
 async def push_files(
     context: Any,
     files: dict[str, str],
@@ -730,7 +695,6 @@ __all__ = [
     "bifrost_app_replace",
     "bifrost_app_update",
     "bifrost_app_validate",
-    "get_app_schema",
     "push_files",
     "register_tools",
 ]
