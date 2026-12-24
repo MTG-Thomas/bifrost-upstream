@@ -1,12 +1,12 @@
 {
-  "key": "pr:99",
+  "key": "pr:100",
   "classification": "omit",
   "entry_ids": [],
   "reason": "Internal cleanup. No user-visible change.",
   "review": {
     "status": "approved",
     "evidence": [
-      "https://github.com/MTG-Thomas/bifrost-upstream/pull/99"
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/100"
     ]
   }
 }
