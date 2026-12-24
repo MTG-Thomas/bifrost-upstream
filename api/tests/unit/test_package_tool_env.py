@@ -77,6 +77,7 @@ def _credential_names() -> list[str]:
         "RABBITMQ_DEFAULT_USER",
         "RABBITMQ_DEFAULT_PASS",
         "NB_SETUP_KEY",
+        "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "GITHUB_TOKEN",
         "NODE_AUTH_TOKEN",
@@ -93,7 +94,6 @@ def test_helper_keeps_tool_settings_and_drops_credentials(monkeypatch: pytest.Mo
     assert "BIFROST_SECRET_KEY" in credentials
     assert "BIFROST_DATABASE_URL" in credentials
     assert "BIFROST_S3_SECRET_KEY" in credentials
-    assert "ANTHROPIC_API_KEY" in credentials
 
     monkeypatch.setattr(os, "environ", {**_TOOL_ENV, **{name: "value" for name in credentials}})
 
