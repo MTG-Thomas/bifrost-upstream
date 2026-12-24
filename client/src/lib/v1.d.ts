@@ -12003,34 +12003,6 @@ export interface paths {
         patch: operations["apps.update"];
         trace?: never;
     };
-    "/api/applications/{app_id}/draft": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get draft definition
-         * @description Get the current draft definition.
-         *
-         *     Returns the draft files serialized as JSON.
-         */
-        get: operations["get_draft_api_applications__app_id__draft_get"];
-        /**
-         * Save draft definition
-         * @description Save a new draft definition.
-         *
-         *     Replaces all existing draft files with the provided definition.
-         */
-        put: operations["save_draft_api_applications__app_id__draft_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/applications/{app_id}/deploy": {
         parameters: {
             query?: never;
@@ -12210,29 +12182,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/applications/{app_id}/rollback": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Rollback to a previous version
-         * @description Rollback the application's active (live) version to a previous version.
-         *
-         *     Sets the specified version as the new active version.
-         *     The draft version remains unchanged.
-         */
-        post: operations["rollback_application_api_applications__app_id__rollback_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/applications/{app_id}/logo": {
         parameters: {
             query?: never;
@@ -12373,31 +12322,6 @@ export interface paths {
          * @description Move app source under both path locks without overwriting a destination.
          */
         post: operations["move_app_file_api_applications__app_id__files_move_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/applications/{app_id}/render": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get all compiled files for rendering
-         * @description Return all files as compiled JS, ready for client-side execution.
-         *
-         *     Reads entirely from S3 (_apps/{app_id}/{mode}/). Compilation happens on
-         *     write in file_ops; this endpoint only serves what's there.
-         *
-         *     Unlike /files, this returns only `path` + `code` (no source).
-         */
-        get: operations["render_app_api_applications__app_id__render_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -15350,30 +15274,6 @@ export interface components {
             allowed_origins?: string[];
         };
         /**
-         * AppRenderResponse
-         * @description All compiled files needed to render an application.
-         */
-        AppRenderResponse: {
-            /** Files */
-            files: components["schemas"]["RenderFileResponse"][];
-            /** Total */
-            total: number;
-            /**
-             * Dependencies
-             * @description npm dependencies {name: version} for esm.sh loading
-             */
-            dependencies?: {
-                [key: string]: string;
-            };
-            /**
-             * Styles
-             * @description CSS files {path: content} for style injection
-             */
-            styles?: {
-                [key: string]: string;
-            };
-        };
-        /**
          * AppSdkUpgradeSettings
          * @description Platform-wide policy for automatic App SDK upgrades.
          */
@@ -15540,42 +15440,6 @@ export interface components {
              * @description Approved Integration or MCP Server template references used by this standalone App.
              */
             connection_requirements?: components["schemas"]["ApplicationConnectionRequirement"][];
-        };
-        /**
-         * ApplicationDefinition
-         * @description Application definition (the complete app structure).
-         */
-        ApplicationDefinition: {
-            /**
-             * Definition
-             * @description Complete application definition (pages, components, etc.)
-             */
-            definition?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Version
-             * @description Version number of this definition
-             */
-            version: number;
-            /**
-             * Is Live
-             * @description Whether this is the live or draft version
-             */
-            is_live: boolean;
-        };
-        /**
-         * ApplicationDraftSave
-         * @description Input for saving a draft definition.
-         */
-        ApplicationDraftSave: {
-            /**
-             * Definition
-             * @description Complete application definition to save as draft
-             */
-            definition: {
-                [key: string]: unknown;
-            };
         };
         /**
          * ApplicationListResponse
@@ -15749,18 +15613,6 @@ export interface components {
              * @default false
              */
             force: boolean;
-        };
-        /**
-         * ApplicationRollbackRequest
-         * @description Request to rollback to a previous version.
-         */
-        ApplicationRollbackRequest: {
-            /**
-             * Version Id
-             * Format: uuid
-             * @description UUID of the version to rollback to
-             */
-            version_id: string;
         };
         /**
          * ApplicationSdkUpdateAccepted
@@ -29593,22 +29445,6 @@ export interface components {
             updated?: {
                 [key: string]: number;
             };
-        };
-        /**
-         * RenderFileResponse
-         * @description Single compiled file for rendering (no source).
-         */
-        RenderFileResponse: {
-            /**
-             * Path
-             * @description Relative file path within the app
-             */
-            path: string;
-            /**
-             * Code
-             * @description Compiled JavaScript ready for execution
-             */
-            code: string;
         };
         /**
          * ReplaceWorkflowRequest
@@ -59143,72 +58979,6 @@ export interface operations {
             };
         };
     };
-    get_draft_api_applications__app_id__draft_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApplicationDefinition"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    save_draft_api_applications__app_id__draft_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ApplicationDraftSave"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApplicationDefinition"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     deploy_application_api_applications__app_id__deploy_post: {
         parameters: {
             query?: never;
@@ -59467,41 +59237,6 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApplicationPublic"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    rollback_application_api_applications__app_id__rollback_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ApplicationRollbackRequest"];
-            };
-        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -59843,40 +59578,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SimpleFileResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    render_app_api_applications__app_id__render_get: {
-        parameters: {
-            query?: {
-                mode?: components["schemas"]["FileMode"];
-            };
-            header?: never;
-            path: {
-                /** @description Application UUID */
-                app_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppRenderResponse"];
                 };
             };
             /** @description Validation Error */
