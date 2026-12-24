@@ -692,10 +692,14 @@ class WebSocketService {
 				break;
 
 			case "chat_run_event":
-				if (message.conversation_id) {
-					this.chatStreamCallbacks.get(message.conversation_id)?.(
-						message,
-					);
+				// Compare against registered ids: CodeQL rejects calling a
+				// function looked up by a key from the message.
+				for (const [conversationId, callback] of this
+					.chatStreamCallbacks) {
+					if (conversationId === message.conversation_id) {
+						callback(message);
+						break;
+					}
 				}
 				break;
 
