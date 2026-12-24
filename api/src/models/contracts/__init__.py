@@ -274,19 +274,12 @@ if TYPE_CHECKING:
         DataProviderResponse,
     )
     from src.models.contracts.dashboard import (  # noqa: F401
-        DailyMetricsEntry,
-        DailyMetricsResponse,
         DashboardMetricsResponse,
         ExecutionTimeSeriesBucket,
         ExecutionTimeSeriesResponse,
         ROISnapshot,
         ExecutionStats,
-        OrganizationMetricsResponse,
-        OrganizationMetricsSummary,
-        PlatformMetricsResponse,
         RecentFailure,
-        ResourceMetricsEntry,
-        ResourceMetricsResponse,
         WorkflowMetricsResponse,
         WorkflowMetricsSummary,
     )
