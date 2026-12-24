@@ -18,7 +18,14 @@ def clear_workspace_modules() -> None:
     from src.services.execution.virtual_import import (
         NamespacePackageLoader,
         VirtualModuleLoader,
+        workspace_modules_loaded,
     )
+
+    # A fresh one-shot child has none. Looking anyway would read every loaded
+    # module, and the reference counts that writes copy pages the child
+    # otherwise shares with its template.
+    if not workspace_modules_loaded():
+        return
 
     workspace_modules = [
         (name, module)

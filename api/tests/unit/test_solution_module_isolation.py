@@ -37,21 +37,14 @@ def _fake_solution_module(
     content_hash: str,
     storage_path: str,
 ):
-    """A module object as VirtualModuleLoader ACTUALLY creates it: __file__ is the
-    BARE relative path (e.g. 'modules/foo.py'), NOT a _solutions/{id}/-rooted one.
-    (An earlier version of this fixture used a fictional _solutions/-rooted
-    __file__, which only ever exercised a dead force-evict block — see the removed
-    block in simple_worker. This matches reality so the test verifies the REAL
-    hash-check eviction.)"""
+    """Load a module through the real loader: __file__ is the bare relative path
+    (e.g. 'modules/foo.py'), never a _solutions/{id}/-rooted one."""
     from src.services.execution.virtual_import import VirtualModuleLoader
 
-    m = types.ModuleType(name)
-    m.__file__ = rel_path
-    m.__content_hash__ = content_hash  # type: ignore[attr-defined]  # dynamic attr the loader sets
-    m.__storage_path__ = storage_path  # type: ignore[attr-defined]
-    # A minimal loader instance of the right type (only isinstance is checked).
-    m.__loader__ = VirtualModuleLoader.__new__(VirtualModuleLoader)
-    return m
+    loader = VirtualModuleLoader(rel_path, "", content_hash=content_hash, storage_path=storage_path)
+    module = types.ModuleType(name)
+    loader.exec_module(module)
+    return module
 
 
 @pytest.fixture
@@ -123,6 +116,42 @@ def test_same_solution_keeps_its_module(_clean_sys_modules, monkeypatch):
 
     # Known module + unchanged content → kept.
     assert "modules.foo" in sys.modules
+
+
+def test_child_without_workspace_modules_leaves_loaded_modules_untouched(_clean_sys_modules, monkeypatch):
+    """Reading a module writes its reference count, copying the page it shares
+    with the template; a fresh child has nothing to evict."""
+    from src.services.execution import virtual_import
+    from src.services.execution.workspace_modules import clear_workspace_modules
+
+    class Untouchable(types.ModuleType):
+        def __getattribute__(self, name):
+            raise AssertionError(f"read {name} of an unrelated module")
+
+    monkeypatch.setattr(virtual_import, "_workspace_modules_loaded", False)
+    monkeypatch.setitem(sys.modules, "unrelated_platform_module", Untouchable("unrelated_platform_module"))
+
+    clear_workspace_modules()
+
+
+@pytest.mark.parametrize("kind", ["module", "namespace"])
+def test_loading_any_workspace_module_enables_eviction(_clean_sys_modules, monkeypatch, kind):
+    from src.services.execution import virtual_import
+    from src.services.execution.workspace_modules import clear_workspace_modules
+
+    monkeypatch.setattr(virtual_import, "_workspace_modules_loaded", False)
+    loader = (
+        virtual_import.VirtualModuleLoader("gone_pkg.py", "") if kind == "module"
+        else virtual_import.NamespacePackageLoader("gone_pkg")
+    )
+    module = types.ModuleType("gone_pkg")
+    loader.exec_module(module)
+    sys.modules["gone_pkg"] = module
+
+    clear_workspace_modules()
+
+    # No content hash and no surviving child: neither can be kept.
+    assert "gone_pkg" not in sys.modules
 
 
 async def test_execute_async_delegates_once_to_shared_execution_core(monkeypatch):

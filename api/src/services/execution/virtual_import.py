@@ -45,6 +45,20 @@ _thread_local = threading.local()
 _loaded_source_paths: set[str] = set()
 
 
+# Whether this process ever executed a workspace module or namespace package.
+_workspace_modules_loaded = False
+
+
+def _note_workspace_module() -> None:
+    global _workspace_modules_loaded
+    _workspace_modules_loaded = True
+
+
+def workspace_modules_loaded() -> bool:
+    """Whether ``sys.modules`` can hold a module loaded from the workspace."""
+    return _workspace_modules_loaded
+
+
 def is_workspace_source(pathname: str) -> bool:
     """Whether a log record's pathname is a module loaded from the workspace."""
     return pathname in _loaded_source_paths
@@ -213,6 +227,7 @@ class NamespacePackageLoader(Loader):
         Namespace packages have no code to execute - just set __path__
         for submodule resolution and mark as having no file.
         """
+        _note_workspace_module()
         module.__path__ = [self.path]
         module.__file__ = None  # Namespace packages have no file
         module.__loader__ = self
@@ -283,6 +298,7 @@ class VirtualModuleLoader(Loader):
 
     def exec_module(self, module: ModuleType) -> None:
         """Execute the module code in the module's namespace."""
+        _note_workspace_module()
         # Use relative path directly for __file__ - no virtual prefix needed
         # Tracebacks will show: "shared/halopsa.py", line 42
         module.__file__ = self.path
