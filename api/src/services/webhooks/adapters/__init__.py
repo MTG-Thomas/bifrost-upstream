@@ -9,6 +9,7 @@ from src.services.webhooks.adapters.microsoft_bot_framework import (
 from src.services.webhooks.adapters.microsoft_graph import MicrosoftGraphAdapter
 
 __all__ = [
+    "BUILTIN_ADAPTERS",
     "GenericWebhookAdapter",
     "MicrosoftBotFrameworkAdapter",
     "MicrosoftGraphAdapter",

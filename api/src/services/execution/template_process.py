@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import importlib
 import json
 import logging
 import multiprocessing
@@ -483,14 +484,17 @@ def _load_workflow_runtime(pipe: Connection) -> dict[str, Any] | None:
     # SDK calls run under execution tracing; rebuilding models/client code in
     # every child adds avoidable latency. Share these common runtime modules,
     # while leaving database and object-storage implementations out entirely.
-    import bifrost.client  # noqa: F401
-    import bifrost.models  # noqa: F401
-    import src.sdk.decorators  # noqa: F401
-    import bifrost.credentials  # noqa: F401
-    import src.models.enums  # noqa: F401
-    import src.sdk.context  # noqa: F401
-    import src.services.execution.engine  # noqa: F401
-    import src.services.execution.worker  # noqa: F401
+    for module in (
+        "bifrost.client",
+        "bifrost.models",
+        "src.sdk.decorators",
+        "bifrost.credentials",
+        "src.models.enums",
+        "src.sdk.context",
+        "src.services.execution.engine",
+        "src.services.execution.worker",
+    ):
+        importlib.import_module(module)
 
     # Platform priming must finish before the virtual finder is activated.
     # Forked children inherit the hook and provide the execution-scoped module

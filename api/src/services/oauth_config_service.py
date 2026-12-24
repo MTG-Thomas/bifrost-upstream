@@ -260,14 +260,14 @@ class OAuthConfigService:
             return config.value_json.get("value")
         return None
 
-    async def _get_secret_value(self, key: str) -> str | None:
+    async def _get_secret_value(self, provider: OAuthSSOProvider, key: str) -> str | None:
         """Get and decrypt a secret config value from the database."""
         encrypted = await self._get_config_value(key)
         if encrypted:
             try:
                 return decrypt_secret(encrypted)
             except Exception as e:
-                logger.error(f"Failed to decrypt secret {key}: {e}")
+                logger.error("Could not decrypt a stored %s sign-in credential: %s", provider, type(e).__name__)
                 return None
         return None
 
@@ -481,7 +481,7 @@ class OAuthConfigService:
         """Return (method, private key, kid, alg) for a provider."""
         method_key, key_key, kid_key, alg_key = _PROVIDER_AUTH_KEYS[provider]
         method = await self._get_config_value(method_key)
-        private_key = await self._get_secret_value(key_key)
+        private_key = await self._get_secret_value(provider, key_key)
         kid = await self._get_config_value(kid_key)
         alg = await self._get_config_value(alg_key)
         return (
@@ -497,7 +497,7 @@ class OAuthConfigService:
         """Return the secret to store, or None to leave the stored one as-is."""
         if config.client_secret:
             return config.client_secret.strip() or None
-        existing = await self._get_secret_value(_PROVIDER_SECRET_KEYS[provider])
+        existing = await self._get_secret_value(provider, _PROVIDER_SECRET_KEYS[provider])
         if config.token_endpoint_auth_method in {
             "client_secret_post",
             "client_secret_basic",
@@ -583,7 +583,7 @@ class OAuthConfigService:
         scopes = await self._get_scopes(provider)
         if provider == "microsoft":
             client_id = await self._get_config_value(OAUTH_MICROSOFT_CLIENT_ID)
-            client_secret = await self._get_secret_value(OAUTH_MICROSOFT_CLIENT_SECRET)
+            client_secret = await self._get_secret_value(provider, OAUTH_MICROSOFT_CLIENT_SECRET)
             tenant_id = await self._get_config_value(OAUTH_MICROSOFT_TENANT_ID)
             method, private_key, kid, alg = await self._get_client_auth_settings(provider)
 
@@ -608,7 +608,7 @@ class OAuthConfigService:
 
         elif provider == "google":
             client_id = await self._get_config_value(OAUTH_GOOGLE_CLIENT_ID)
-            client_secret = await self._get_secret_value(OAUTH_GOOGLE_CLIENT_SECRET)
+            client_secret = await self._get_secret_value(provider, OAUTH_GOOGLE_CLIENT_SECRET)
             method, private_key, kid, alg = await self._get_client_auth_settings(provider)
 
             if not client_id:
@@ -632,7 +632,7 @@ class OAuthConfigService:
         elif provider == "oidc":
             discovery_url = await self._get_config_value(OAUTH_OIDC_DISCOVERY_URL)
             client_id = await self._get_config_value(OAUTH_OIDC_CLIENT_ID)
-            client_secret = await self._get_secret_value(OAUTH_OIDC_CLIENT_SECRET)
+            client_secret = await self._get_secret_value(provider, OAUTH_OIDC_CLIENT_SECRET)
             display_name = await self._get_config_value(OAUTH_OIDC_DISPLAY_NAME)
             method, private_key, kid, alg = await self._get_client_auth_settings(provider)
 

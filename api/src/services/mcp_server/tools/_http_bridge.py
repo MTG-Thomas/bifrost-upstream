@@ -40,7 +40,6 @@ Every request goes through the API's normal authentication: there is no
 
 from __future__ import annotations
 
-import logging
 import os
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, AsyncIterator
@@ -53,8 +52,6 @@ if TYPE_CHECKING:
     from bifrost.refs import RefKind
     from src.services.authorization.tokens import HumanSubject, RuntimeSubject
     from src.services.mcp_server.server import MCPContext
-
-logger = logging.getLogger(__name__)
 
 # When set (e.g. in E2E tests), route parity-tool REST calls over the network
 # to an already-running API instance instead of the in-process FastAPI app.

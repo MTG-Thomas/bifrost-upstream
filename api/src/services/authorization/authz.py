@@ -34,7 +34,7 @@ from src.models.orm.authz import AuthzVersion
 from src.models.orm.federated_credentials import FederatedCredential
 from src.models.orm.users import User
 from src.models.orm.executions import Execution
-from src.models.orm.services import _SERVICE_LIVE_STATES, ServiceAttempt
+from src.models.orm.services import SERVICE_LIVE_STATES, ServiceAttempt
 from src.services.authorization.runtime import RuntimeKind
 
 GLOBAL_SUBJECT_KIND = "global"
@@ -191,7 +191,7 @@ async def read_authority_state(
             false()
             if service_id is None
             else and_(
-                ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+                ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
                 ServiceAttempt.lease_expires_at > now,
                 ServiceAttempt.service_id == service_id,
             )
