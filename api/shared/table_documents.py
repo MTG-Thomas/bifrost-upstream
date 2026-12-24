@@ -32,6 +32,7 @@ from sqlalchemy import (
     func,
     literal_column,
     select,
+    text,
     true,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,7 +91,15 @@ async def check_table_action_or_403(
         table.organization_id,
         table.solution_id,
     )
-    allowed = evaluate_action(action, policies, row, user)
+    if action == "read" and getattr(user, "_policy_lookups", None):
+        # Apply the same correlated read predicate as list and aggregate reads.
+        read_filter = compile_read_filter(policies, user)
+        allowed = read_filter is not None and bool(await db.scalar(
+            select(Document.id).where(Document.table_id == table.id, Document.id == row["id"],
+                                      Document.updated_at == datetime.fromisoformat(row["updated_at"]), read_filter)
+        ))
+    else:
+        allowed = evaluate_action(action, policies, row, user)
     await record_table_policy(db, table, policies, user, action=action, allowed=allowed)
     if allowed:
         return
@@ -145,7 +154,7 @@ def _build_document_filters(base_query: Any, where: dict[str, Any]) -> Any:
     - Contains: {"name": {"contains": "acme"}} (case-insensitive substring)
     - Starts/ends with: {"name": {"starts_with": "a"}}
     - IN lists: {"category": {"in": ["a", "b"]}}
-    - NULL checks: {"deleted_at": {"is_null": true}}
+    - Null or missing fields: {"deleted_at": {"is_null": true}}
     - Has key: {"field": {"has_key": true}}
     """
     for field, value in where.items():
@@ -225,10 +234,9 @@ def _build_document_filters(base_query: Any, where: dict[str, Any]) -> Any:
                             json_field.astext.in_([_jsonb_text(v) for v in op_value])
                         )
                 elif op == "is_null":
-                    if op_value:
-                        base_query = base_query.where(json_field.is_(None))
-                    else:
-                        base_query = base_query.where(json_field.isnot(None))
+                    # PostgreSQL text extraction maps JSON null and missing keys to SQL NULL.
+                    null_or_missing = json_field.astext.is_(None)
+                    base_query = base_query.where(null_or_missing if op_value else ~null_or_missing)
                 elif op == "has_key":
                     if op_value:
                         base_query = base_query.where(Document.data.has_key(field))
@@ -255,12 +263,14 @@ _HINT_SECONDS = 300
 class _CountHint:
     baseline: float = 0
     expires: float = 0
+    common_until: float = 0
 
     def active(self) -> bool:
         return self.baseline > 0 and monotonic() < self.expires
 
     def observe(self, total: int, started: float, indexed: bool) -> None:
         now = monotonic()
+        self.common_until = now + _HINT_SECONDS if total > _MAX_SELECTIVE_ROWS else 0
         elapsed = now - started
         if indexed:
             # Recheck after changes in distribution or a losing plan. Do not
@@ -572,8 +582,8 @@ class DocumentRepository:
             numeric = func.jsonb_typeof(field) == "number"
             rank = case((numeric, 0), else_=1)
             number = case((numeric, cast(field.astext, Numeric)), else_=None)
-            text = case((numeric, None), else_=field.astext)
-            keys = [rank, number, text]
+            string = case((numeric, None), else_=field.astext)
+            keys = [rank, number, string]
             if query_params.order_dir == "desc":
                 keys = [key.desc() for key in keys]
             base_query = base_query.order_by(*keys, Document.id)
@@ -589,7 +599,23 @@ class DocumentRepository:
         # Apply pagination
         base_query = base_query.offset(query_params.offset).limit(query_params.limit)
 
+        # PostgreSQL can underestimate correlated table and ID ranges and
+        # sort every match before LIMIT. Prefer an ordered walk only for a
+        # recently observed common string filter. Unknown or restricted reads
+        # and filters with native containment keep their normal planner choices.
+        walk = (
+            document_id_pagination
+            and lookup is not None
+            and len(lookup.strings) == len(query_params.where or {})
+            and monotonic() < lookup.hint.common_until
+            and (total < 0 or total > query_params.offset + query_params.limit)
+        )
+        restore_sort = walk and await self.session.scalar(text("SHOW enable_sort")) == "on"
+        if restore_sort:
+            await self.session.execute(text("SET LOCAL enable_sort = off"))
         result = await self.session.execute(base_query)
+        if restore_sort:
+            await self.session.execute(text("SET LOCAL enable_sort = on"))
         documents = list(result.scalars().all())
 
         return documents, total
