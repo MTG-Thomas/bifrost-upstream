@@ -491,6 +491,23 @@ def _load_workflow_runtime(pipe: Connection) -> dict[str, Any] | None:
     import src.sdk.context  # noqa: F401
     import src.services.execution.engine  # noqa: F401
     import src.services.execution.worker  # noqa: F401
+    # The child's own run, log and result code, and what the first async request
+    # and host name lookup import. These bring in the Redis client library but
+    # open nothing and start no thread.
+    import concurrent.futures.thread  # noqa: F401
+
+    import anyio._backends._asyncio  # noqa: F401
+    import bifrost._logging  # noqa: F401
+    import src.core.cache.data_provider_cache  # noqa: F401
+    import src.services.execution.simple_worker  # noqa: F401
+    from bifrost._tls import prepare_context_for_children
+
+    # This process is single-threaded and makes no TLS connection. An unusable
+    # SSL_CERT_FILE fails the runs that need it, not the template.
+    try:
+        prepare_context_for_children()
+    except OSError as e:
+        logger.warning(f"SDK TLS context not prepared, runs will load it themselves: {e}")
 
     # Platform priming must finish before the virtual finder is activated.
     # Forked children inherit the hook and provide the execution-scoped module

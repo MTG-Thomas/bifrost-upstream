@@ -9,40 +9,83 @@ import threading
 import certifi
 
 
+# The process, the trust store HTTPX would select, and the bundle's on-disk version.
+_CacheKey = tuple[int, str, str, str | None, tuple[int, int, int] | None]
+
 _context_lock = threading.Lock()
-_cached_context: tuple[tuple[int, str, str, str | None], ssl.SSLContext] | None = None
+_cached_context: tuple[_CacheKey, ssl.SSLContext] | None = None
+_prepared_for_children = False
 
 
 def _reset_after_fork() -> None:
-    """Discard inherited state that may belong to vanished parent threads."""
-    global _context_lock, _cached_context
+    """Discard inherited state that may belong to vanished parent threads.
+
+    A context the parent prepared for its children stays, under this process's
+    key. The permission ends here: this child may start threads, so its own
+    children start empty.
+    """
+    global _context_lock, _cached_context, _prepared_for_children
 
     _context_lock = threading.Lock()
-    _cached_context = None
+    if _prepared_for_children and _cached_context is not None:
+        key, context = _cached_context
+        _cached_context = ((os.getpid(), *key[1:]), context)
+    else:
+        _cached_context = None
+    _prepared_for_children = False
 
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_after_fork)
 
 
-def _trust_store() -> tuple[tuple[int, str, str, str | None], dict[str, str]]:
+def prepare_context_for_children() -> None:
+    """Build the shared context once for every child this process forks.
+
+    Only for a process that is single-threaded at each fork and opens no TLS
+    connection itself. Parsing the CA bundle dominates the cost of a context,
+    and the result holds public certificates and settings but no connection,
+    session or key. What makes an inherited context unsafe in general is a
+    parent thread holding one of its OpenSSL locks at the fork, which needs a
+    second thread. OpenSSL reseeds its random generator in the child.
+
+    A child still builds its own context when its trust environment or the
+    bundle file differs from what was prepared.
+    """
+    global _prepared_for_children
+
+    shared_ssl_context()
+    _prepared_for_children = True
+
+
+def _trust_store() -> tuple[_CacheKey, dict[str, str]]:
     """Return HTTPX's effective trust-environment selection and cache key."""
     cert_file = os.environ.get("SSL_CERT_FILE")
     if cert_file:
         return (
-            (os.getpid(), "file", cert_file, _relative_path_cwd(cert_file)),
+            (os.getpid(), "file", cert_file, _relative_path_cwd(cert_file), _file_version(cert_file)),
             {"cafile": cert_file},
         )
 
     cert_directory = os.environ.get("SSL_CERT_DIR")
     if cert_directory:
+        # OpenSSL reads a certificate directory at verification, not up front.
         return (
-            (os.getpid(), "directory", cert_directory, _relative_path_cwd(cert_directory)),
+            (os.getpid(), "directory", cert_directory, _relative_path_cwd(cert_directory), None),
             {"capath": cert_directory},
         )
 
     cert_file = certifi.where()
-    return (os.getpid(), "certifi", cert_file, None), {"cafile": cert_file}
+    return (os.getpid(), "certifi", cert_file, None, _file_version(cert_file)), {"cafile": cert_file}
+
+
+def _file_version(path: str) -> tuple[int, int, int] | None:
+    """Identify a bundle's content, so a rotated file is read again."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return status.st_ino, status.st_mtime_ns, status.st_size
 
 
 def _relative_path_cwd(path: str) -> str | None:
@@ -56,7 +99,7 @@ def shared_ssl_context() -> ssl.SSLContext:
     HTTPX normally creates this context for every client. SDK clients can share
     it because its trust store is process-wide. The cache follows HTTPX's
     ``trust_env=True`` precedence and is replaced when the process, selected
-    environment value, or relative-path working directory changes.
+    environment value, bundle file, or relative-path working directory changes.
     """
     global _cached_context
 

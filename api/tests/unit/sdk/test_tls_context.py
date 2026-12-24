@@ -6,8 +6,12 @@ import importlib
 import os
 import select
 import ssl
+import subprocess
+import sys
+import textwrap
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock
 
 import certifi
@@ -186,3 +190,99 @@ def test_child_after_fork_replaces_an_inherited_locked_cache(monkeypatch) -> Non
         release_lock.set()
         lock_holder.join(timeout=2)
         assert not lock_holder.is_alive()
+
+
+_FORK_PRELUDE = """
+import os, ssl, sys
+from unittest.mock import Mock
+import certifi
+from bifrost import _tls
+
+create_context = ssl.create_default_context = Mock(side_effect=ssl.create_default_context)
+
+def in_child(check):
+    read_fd, write_fd = os.pipe()
+    if os.fork() == 0:
+        try:
+            report = repr(check())
+        except BaseException as exc:
+            report = type(exc).__name__
+        os.write(write_fd, report.encode())
+        os._exit(0)
+    os.close(write_fd)
+    os.wait()
+    return os.read(read_fd, 4096).decode()
+
+def inherited(context):
+    return in_child(lambda: _tls.shared_ssl_context() is context)
+"""
+
+
+def _run_forks(scenario: str, *args: str) -> list[str]:
+    """Run a fork scenario in a fresh interpreter and return its printed lines.
+
+    Reloading the helper, as the tests above do, stacks another fork hook on
+    the shared module state each time; the scenarios need the single real one.
+    """
+    environment = {key: value for key, value in os.environ.items() if key not in ("SSL_CERT_FILE", "SSL_CERT_DIR")}
+    result = subprocess.run(
+        [sys.executable, "-c", _FORK_PRELUDE + textwrap.dedent(scenario), *args],
+        capture_output=True, text=True, timeout=30, env=environment,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+def test_prepared_context_reaches_children_without_parsing_the_bundle_again() -> None:
+    assert _run_forks("""
+        _tls.prepare_context_for_children()
+        def check():
+            context = _tls.shared_ssl_context()
+            verifies = context.verify_mode is ssl.CERT_REQUIRED and context.check_hostname
+            return create_context.call_count, verifies, len(context.get_ca_certs()) > 0
+        # Every child of the preparing process, not only the first.
+        print(in_child(check))
+        print(in_child(check))
+    """) == ["(1, True, True)"] * 2
+
+
+def test_child_does_not_pass_the_prepared_context_on() -> None:
+    """The child may run threads, so its own children cannot trust the locks."""
+    assert _run_forks("""
+        _tls.prepare_context_for_children()
+        context = _tls.shared_ssl_context()
+        print(inherited(context))
+        print(in_child(lambda: inherited(context)))
+    """) == ["True", "'False'"]
+
+
+def test_unprepared_context_is_still_discarded_in_children() -> None:
+    assert _run_forks("print(inherited(_tls.shared_ssl_context()))") == ["False"]
+
+
+def test_child_with_another_trust_store_ignores_the_prepared_context(tmp_path) -> None:
+    assert _run_forks("""
+        _tls.prepare_context_for_children()
+        context = _tls.shared_ssl_context()
+        def select(name, path):
+            os.environ[name] = path
+            return _tls.shared_ssl_context() is context
+        print(in_child(lambda: select("SSL_CERT_DIR", sys.argv[1])))
+        print(in_child(lambda: select("SSL_CERT_FILE", "/definitely-missing-bifrost-ca.pem")))
+        print(inherited(context))
+    """, str(tmp_path)) == ["False", "FileNotFoundError", "True"]
+
+
+def test_child_reads_a_bundle_rotated_after_it_was_prepared(tmp_path) -> None:
+    bundle = tmp_path / "ca.pem"
+    bundle.write_bytes(Path(certifi.where()).read_bytes())
+    assert _run_forks("""
+        os.environ["SSL_CERT_FILE"] = bundle = sys.argv[1]
+        _tls.prepare_context_for_children()
+        context = _tls.shared_ssl_context()
+        print(inherited(context))
+        with open(bundle + ".next", "wb") as rotated:
+            rotated.write(open(bundle, "rb").read() + b"\\n")
+        os.replace(bundle + ".next", bundle)
+        print(inherited(context))
+    """, str(bundle)) == ["True", "False"]
