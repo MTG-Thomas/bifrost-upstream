@@ -70,10 +70,9 @@ def _wait_for_pid_to_disappear(pid: int, timeout: float = 5.0) -> None:
 
 
 def _fd_count() -> int:
-    try:
-        return len(os.listdir("/proc/self/fd"))
-    except FileNotFoundError:
+    if not os.path.isdir("/proc/self/fd"):
         pytest.skip("/proc is required for fd cleanup assertions")
+    return len(os.listdir("/proc/self/fd"))
 
 
 class TestTemplateProcessLifecycle:

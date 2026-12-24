@@ -48,7 +48,6 @@ from src.services.execution.worker_sdk_http import (
     SDK_CONTEXT_ROUTE_METHODS,
     SDK_MODULES_ROUTE_METHODS,
     SDK_RUNTIME_ROUTE_METHODS,
-    SDK_ROUTE_PATHS,
     TABLE_ROUTE_METHODS,
     TABLE_SDK_ROUTE_PATHS,
     USER_ROUTE_METHODS,
@@ -57,6 +56,17 @@ from src.services.execution.worker_sdk_http import (
     build_worker_sdk_app,
 )
 from tests.helpers.human_tokens import human_claims
+
+# Every route path the app serves from the SDK router.
+SDK_ROUTE_PATHS = (
+    CONFIG_ROUTE_PATHS
+    | INTEGRATION_ROUTE_PATHS
+    | TABLE_SDK_ROUTE_PATHS
+    | ARTIFACT_ROUTE_PATHS
+    | KNOWLEDGE_ROUTE_PATHS
+    | AI_ROUTE_PATHS
+    | frozenset(SDK_CONTEXT_ROUTE_METHODS)
+)
 
 
 @pytest.fixture(autouse=True)
@@ -669,16 +679,6 @@ class TestRouteReuse:
 
     def test_integration_route_selection_is_exact(self):
         """The default and named-instance integration routes are mounted as their real objects."""
-        assert (
-            SDK_ROUTE_PATHS
-            == CONFIG_ROUTE_PATHS
-            | INTEGRATION_ROUTE_PATHS
-            | TABLE_SDK_ROUTE_PATHS
-            | ARTIFACT_ROUTE_PATHS
-            | KNOWLEDGE_ROUTE_PATHS
-            | AI_ROUTE_PATHS
-            | frozenset(SDK_CONTEXT_ROUTE_METHODS)
-        )
         assert len(INTEGRATION_ROUTE_PATHS) == 17
         assert all(
             path.startswith(("/api/sdk/integrations/", "/api/sdk/connection-fields/"))
@@ -2010,7 +2010,7 @@ class TestEngineLocalKnowledgeFallback:
     async def test_knowledge_local_failure_does_not_fall_back_to_network(
         self, monkeypatch
     ):
-        import bifrost.client as client_module
+        from bifrost import client as client_module
         from bifrost.knowledge import knowledge
 
         # This test proves there is no network fallback after a local
@@ -2213,7 +2213,7 @@ class TestEngineLocalWorkflowExecutionFallback:
     async def test_workflow_execution_local_failure_does_not_fall_back(
         self, monkeypatch, async_session_factory
     ):
-        import bifrost.client as client_module
+        from bifrost import client as client_module
         from bifrost.executions import executions
         from bifrost.workflows import workflows
 
@@ -2551,7 +2551,7 @@ class TestEngineLocalAgentsFallback:
     async def test_agents_local_failure_does_not_fall_back(self, monkeypatch):
         import importlib
 
-        import bifrost.client as client_module
+        from bifrost import client as client_module
 
         agents_mod = importlib.import_module("bifrost.agents")
 
@@ -2835,7 +2835,7 @@ class TestEngineLocalEventsFormsFallback:
     ):
         import importlib
 
-        import bifrost.client as client_module
+        from bifrost import client as client_module
 
         events_mod = importlib.import_module("bifrost.events")
         forms_mod = importlib.import_module("bifrost.forms")
@@ -3055,7 +3055,7 @@ class TestEngineLocalOrganizationsUsersFallback:
     ):
         import importlib
 
-        import bifrost.client as client_module
+        from bifrost import client as client_module
 
         organizations_mod = importlib.import_module("bifrost.organizations")
         users_mod = importlib.import_module("bifrost.users")
@@ -3237,7 +3237,7 @@ class TestEngineLocalRolesFallback:
     async def test_roles_local_failure_does_not_fall_back(self, monkeypatch):
         import importlib
 
-        import bifrost.client as client_module
+        from bifrost import client as client_module
 
         roles_mod = importlib.import_module("bifrost.roles")
 
@@ -3429,7 +3429,7 @@ class TestEngineLocalAIFallback:
 
     @pytest.mark.asyncio
     async def test_ai_local_failure_does_not_fall_back(self, monkeypatch):
-        import bifrost.client as client_module
+        from bifrost import client as client_module
         from bifrost.ai import ai as ai_facade
 
         # Prove no network fallback, not how long the transient backoff runs:

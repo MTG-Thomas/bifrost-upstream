@@ -22,14 +22,12 @@ class TestVariableCaptureOnError:
         )
         async def failing_workflow(context):
             """Workflow that creates variables then fails"""
-            # Create some local variables (intentionally unused for testing variable capture)
-            user_name = "John Doe"  # noqa: F841
-            user_age = 30  # noqa: F841
-            settings = {"theme": "dark", "notifications": True}  # noqa: F841
-            counter = 42  # noqa: F841
+            user_name = "John Doe"
+            user_age = 30
+            settings = {"theme": "dark", "notifications": True}
+            counter = 42
 
-            # Now raise an exception
-            raise ValueError("Something went wrong!")
+            raise ValueError(f"Something went wrong! {user_name} {user_age} {settings} {counter}")
 
         # Execute workflow and expect failure
         request = ExecutionRequest(
@@ -72,20 +70,17 @@ class TestVariableCaptureOnError:
             """Workflow with async operations that fails"""
             import asyncio
 
-            # Create some local variables (intentionally unused for testing variable capture)
-            data = {"id": 123, "name": "Test"}  # noqa: F841
-            status = "processing"  # noqa: F841
-            attempt = 1  # noqa: F841
+            data = {"id": 123, "name": "Test"}
+            status = "processing"
+            attempt = 1
 
-            # Simulate async operation
             await asyncio.sleep(0.01)
 
-            # Update variables
-            status = "failed"  # noqa: F841
-            attempt = 2  # noqa: F841
+            # Capture must report these later values
+            attempt += 1
+            status = status.replace("processing", "failed")
 
-            # Raise exception after async operation
-            raise RuntimeError("Async operation failed")
+            raise RuntimeError(f"Async operation failed: {data} {status} {attempt}")
 
         # Execute workflow
         request = ExecutionRequest(
@@ -130,10 +125,10 @@ class TestVariableCaptureOnError:
                 "expires_in": 3600
             }
 
-            url = "https://graph.microsoft.com/v1.0/users"  # noqa: F841
-            headers = {"Authorization": f"Bearer {oauth_response.access_token}"}  # noqa: F841
+            url = "https://graph.microsoft.com/v1.0/users"
+            headers = {"Authorization": f"Bearer {oauth_response.access_token}"}
 
-            return {"success": True}
+            return {"url": url, "headers": headers}
 
         # Execute workflow
         request = ExecutionRequest(
@@ -158,6 +153,6 @@ class TestVariableCaptureOnError:
             "access_token": "test_token_123",
             "expires_in": 3600
         }
-        assert "url" in result.variables  # noqa: F821
+        assert "url" in result.variables
         assert result.variables["url"] == "https://graph.microsoft.com/v1.0/users"
         # Note: headers might not be captured since the error happens on that line

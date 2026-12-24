@@ -299,19 +299,6 @@ SDK_MODULES_ROUTE_METHODS: dict[str, frozenset[str]] = {
 }
 SDK_MODULES_ROUTE_PATHS: frozenset[str] = frozenset(SDK_MODULES_ROUTE_METHODS)
 
-# Every route path this worker-local app serves from the cli SDK router.
-# This is the complete SDK surface engine children use; there is no
-# separate stream/channel path.
-SDK_ROUTE_PATHS: frozenset[str] = (
-    CONFIG_ROUTE_PATHS
-    | INTEGRATION_ROUTE_PATHS
-    | TABLE_SDK_ROUTE_PATHS
-    | ARTIFACT_ROUTE_PATHS
-    | KNOWLEDGE_ROUTE_PATHS
-    | AI_ROUTE_PATHS
-    | frozenset(SDK_CONTEXT_ROUTE_METHODS)
-)
-
 
 SDK_RUNTIME_ROUTE_METHODS: dict[str, frozenset[str]] = {
     "/api/sdk/runtime/logs": frozenset({"POST"}),

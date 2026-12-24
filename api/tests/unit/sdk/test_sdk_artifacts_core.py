@@ -306,7 +306,7 @@ async def test_artifact_caller_carries_authority_context() -> None:
 
 
 def test_service_takes_explicit_actor_never_a_request() -> None:
-    import shared.sdk_artifacts as service_module
+    from shared import sdk_artifacts as service_module
 
     assert "fastapi" not in service_module.__name__
     for name in (
