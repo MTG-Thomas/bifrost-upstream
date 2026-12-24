@@ -240,6 +240,11 @@ class TestLocalBackendSandbox:
 
         assert resolved == (backend.workspace_root / "workflows/test.py").resolve()
 
+    def test_empty_path_is_the_location_root(self, tmp_path: Path):
+        backend = self._make_backend(tmp_path)
+
+        assert backend._resolve_path("", "workspace") == backend.workspace_root.resolve()
+
     def test_parent_traversal_is_rejected(self, tmp_path: Path):
         backend = self._make_backend(tmp_path)
 

@@ -125,7 +125,7 @@ class ServiceDefinition(Base):
 # Attempt states that own a child process or lease. At most one row in these
 # states may exist per service (partial unique index below). Terminal states
 # are 'stopped' (requested or clean) and 'failed' (unexpected exit).
-_SERVICE_LIVE_STATES = ("starting", "running", "stopping")
+SERVICE_LIVE_STATES = ("starting", "running", "stopping")
 
 
 class ServiceAttempt(Base):

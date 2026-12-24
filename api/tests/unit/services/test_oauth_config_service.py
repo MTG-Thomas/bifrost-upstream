@@ -244,3 +244,17 @@ async def test_deleting_default_provider_preserves_enforcement() -> None:
     assert reset.password_login_enabled is False
     assert reset.passkey_login_enabled is False
     assert reset.default_sso_provider is None
+
+
+async def test_undecryptable_credential_is_logged_without_its_value(monkeypatch, caplog) -> None:
+    service = OAuthConfigService(make_db())
+    monkeypatch.setattr(service, "_get_config_value", AsyncMock(return_value="stored-ciphertext"))
+    monkeypatch.setattr(
+        "src.services.oauth_config_service.decrypt_secret",
+        MagicMock(side_effect=ValueError("bad token stored-ciphertext")),
+    )
+
+    assert await service._get_secret_value("google", "client-key") is None
+
+    assert "Could not decrypt a stored google sign-in credential: ValueError" in caplog.text
+    assert "stored-ciphertext" not in caplog.text

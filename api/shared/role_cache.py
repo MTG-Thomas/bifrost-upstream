@@ -147,6 +147,6 @@ async def invalidate_role(role_id: UUID) -> None:
                 # bad value on every invalidation sweep.
                 logger.debug(f"Dropping unparseable role cache entry {key}: {e}")
                 await r.delete(key)
-        logger.debug(f"Invalidated role cache for role {role_id}")
+        logger.debug("Invalidated role cache for role %s", log_safe(role_id))
     except Exception as e:
-        logger.warning(f"Failed to invalidate role cache for role {role_id}: {e}")
+        logger.warning("Failed to invalidate role cache for role %s: %s", log_safe(role_id), log_safe(e))

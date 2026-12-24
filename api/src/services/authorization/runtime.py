@@ -26,7 +26,7 @@ from src.models.enums import LIVE_EXECUTION_STATUSES
 from src.models.orm.agent_runs import LIVE_AGENT_RUN_STATUSES, AgentRun
 from src.models.orm.agents import Agent
 from src.models.orm.executions import Execution
-from src.models.orm.services import _SERVICE_LIVE_STATES, ServiceAttempt, ServiceDefinition
+from src.models.orm.services import SERVICE_LIVE_STATES, ServiceAttempt, ServiceDefinition
 from src.models.orm.solutions import Solution
 from src.models.orm.workflows import Workflow
 from src.services.authorization.explain import (
@@ -276,7 +276,7 @@ async def _load_service_attempt(
     ).one_or_none()
     if definition is None:
         raise RuntimeIdentityError(_SERVICE_NOT_FOUND)
-    if attempt.state not in _SERVICE_LIVE_STATES:
+    if attempt.state not in SERVICE_LIVE_STATES:
         raise RuntimeIdentityError(_SERVICE_ATTEMPT_NOT_LIVE)
     if attempt.lease_expires_at <= datetime.now(timezone.utc):
         raise RuntimeIdentityError(_SERVICE_ATTEMPT_LEASE_EXPIRED)
