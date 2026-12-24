@@ -791,8 +791,7 @@ export function GitHub() {
 											/>
 											Repository
 										</Label>
-										{!appSetupId &&
-											config?.auth_kind !== "app" && (
+										{config?.auth_kind !== "app" && (
 												<Button
 													variant="ghost"
 													size="sm"
