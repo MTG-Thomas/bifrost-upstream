@@ -867,7 +867,7 @@ export function ROIReports() {
 						title="Total Time Saved"
 						icon={Clock}
 						value={`${((summary?.total_time_saved ?? 0) / 60).toFixed(1)} hrs`}
-						caption={`${summary?.time_saved_unit ?? "minutes"} saved by automation`}
+						caption="Saved by automation"
 						isLoading={!showDemoData && summaryLoading}
 						isUnavailable={summaryUnavailable}
 					/>

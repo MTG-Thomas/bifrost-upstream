@@ -44,6 +44,8 @@ describe("SafeHTMLRenderer — rendering", () => {
 	it.each([
 		["reports/2026/summary.html", "reports/2026/summary.html"],
 		["page1.html", "page1.html"],
+		["../index.html", "../index.html"],
+		["#totals", "#totals"],
 		["https://example.com/a", "https://example.com/a"],
 		["javascript:alert(1)", null],
 		["x-custom:payload", null],

@@ -424,7 +424,7 @@ describe("RunRetentionSettings", () => {
 		expect(updateRetention).not.toHaveBeenCalled();
 	});
 
-	it.each(["7", "3651"])("refuses to keep runs for %s days", async (value) => {
+	it.each(["7", "3651", "", "45.5"])("refuses to keep runs for %j days", async (value) => {
 		const days = await renderLoaded();
 
 		fireEvent.change(days, { target: { value } });

@@ -73,7 +73,7 @@ function validate(
 	draft: Draft,
 ): { settings: RunRetentionSettingsUpdate } | { error: FieldError } {
 	const days = draft.forever ? null : parseDays(draft.days);
-	if (days !== null && (days < MIN_DAYS || days > MAX_DAYS)) {
+	if (!draft.forever && (days === null || days < MIN_DAYS || days > MAX_DAYS)) {
 		return {
 			error: {
 				message: `Keep finished runs and events for ${MIN_DAYS}–${MAX_DAYS.toLocaleString()} days.`,
