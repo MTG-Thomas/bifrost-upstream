@@ -68,6 +68,7 @@ def _worker() -> PoolWorker:
     worker.admission = Admission(
         budget_bytes=1024 * 1024 * 1024,
         under_pressure=lambda: False,
+        headroom=lambda: (0, 0.0),
         running_workflow_ids=set,
         workflow_growth=dict,
     )

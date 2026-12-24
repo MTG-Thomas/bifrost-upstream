@@ -14,12 +14,14 @@ from src.services.memory_requests import (
     JOB_LIMIT_STEP_BYTES,
     MIB,
     WORKFLOW_REQUEST_MARGIN_BYTES,
+    headroom_bytes,
     job_budget_bytes,
     measure_budget,
     record_peak_growth,
     sized_job_limit_bytes,
     under_pressure,
     workflow_request_bytes,
+    workflow_request_is_measured,
 )
 
 GIB = 1024 * MIB
@@ -27,6 +29,9 @@ GIB = 1024 * MIB
 
 def test_a_workflow_without_history_requests_the_default() -> None:
     assert workflow_request_bytes(None) == DEFAULT_WORKFLOW_REQUEST_BYTES
+    assert not workflow_request_is_measured(workflow_request_bytes(None))
+    assert workflow_request_is_measured(workflow_request_bytes(5 * MIB))
+    assert workflow_request_is_measured(workflow_request_bytes(None, declared_mib=32))
 
 
 def test_a_learned_workflow_requests_its_peak_plus_the_margin() -> None:
@@ -120,11 +125,13 @@ def test_without_a_container_limit_pressure_is_host_memory_in_use(monkeypatch) -
         memory_requests, "_meminfo", lambda: {"MemTotal": 16 * GIB, "MemAvailable": 1 * GIB}
     )
     assert under_pressure(0.85)
+    assert headroom_bytes(0.85) == 0
 
     monkeypatch.setattr(
         memory_requests, "_meminfo", lambda: {"MemTotal": 16 * GIB, "MemAvailable": 8 * GIB}
     )
     assert not under_pressure(0.85)
+    assert headroom_bytes(0.75) == 4 * GIB
 
 
 def test_with_a_container_limit_pressure_is_its_working_set_ratio(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -138,6 +145,8 @@ def test_with_a_container_limit_pressure_is_its_working_set_ratio(monkeypatch) -
         "src.services.execution.memory_monitor.get_cgroup_memory", lambda: (850 * MIB, limit)
     )
     assert not under_pressure(0.85), "at the threshold is not over it"
+    assert headroom_bytes(0.85) == 0
+    assert headroom_bytes(0.95) == pytest.approx(100 * MIB, abs=1)
 
 
 @pytest.mark.parametrize(("initial_score", "expected_modes"), [

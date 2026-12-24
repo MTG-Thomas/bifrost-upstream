@@ -105,6 +105,34 @@ async def test_deadline_reports_stage_before_immediate_termination(caplog):
 
 
 @pytest.mark.asyncio
+async def test_memory_is_reported_every_tick_until_the_api_knows_it_is_free():
+    launcher = _launcher(Mock())
+    launcher.template = launcher.agent_template = Mock()
+    launcher.pressure_threshold = .85
+    launcher.send = AsyncMock()
+
+    def reported() -> list[float]:
+        return [call.args[0]["pressure_ratio"] for call in launcher.send.await_args_list]
+
+    with (
+        patch("src.worker.remote.launcher.effective_memory_sample", return_value=(1, 100)),
+        patch("src.worker.remote.launcher.memory_pressure_ratio", return_value=.9) as ratio,
+    ):
+        task = asyncio.create_task(launcher.monitor())
+        try:
+            async with asyncio.timeout(1):
+                while len(reported()) < 2:
+                    await asyncio.sleep(.01)
+            ratio.return_value = .5
+            await asyncio.sleep(.6)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert reported() == [.9, .9, .5], "the next tick is quiet: the API knows"
+
+
+@pytest.mark.asyncio
 async def test_failed_template_replacement_marks_launcher_failed_and_closes_connection():
     socket = Mock(close=AsyncMock())
     launcher = _launcher(socket)
@@ -667,6 +695,38 @@ def agent_templates():
         patch("src.worker.remote.launcher.memory_pressure_ratio", return_value=.1),
     ):
         yield created
+
+
+@pytest.mark.asyncio
+async def test_queued_launches_each_check_memory_when_they_fork_and_report_it() -> None:
+    """Launches wait for the template one by one; those ahead take memory."""
+    socket = Mock(send=AsyncMock())
+    launcher = _launcher(socket)
+    launcher.pressure_threshold = .85
+    ratio = [.5]
+
+    def fork(worker_id: str, sdk_socket_path: str | None) -> tuple[int, Any, Any]:
+        ratio[0] += .3
+        return 123, Mock(), Mock()
+
+    launcher.template = Mock(fork=fork)
+    commands = [
+        {"id": f"cmd-{index}", "action": "workflow", "payload": {
+            "execution_id": f"run-{index}", "route_id": f"route-{index}", "context": {},
+        }}
+        for index in range(3)
+    ]
+    with (
+        patch.object(launcher, "track_child"),
+        patch("src.worker.remote.launcher.effective_memory_sample", side_effect=lambda: (int(ratio[0] * 100), 100)),
+        patch("src.worker.remote.launcher.memory_pressure_ratio", side_effect=lambda: ratio[0]),
+    ):
+        await asyncio.gather(*(launcher.command(command, generation=1) for command in commands))
+
+    replies = {reply["reply"]: reply for reply in _sent(socket)}
+    assert [replies[f"cmd-{index}"].get("error_type") for index in range(3)] == [None, None, "MemoryError"]
+    assert all(reply["memory"]["limit"] == 100 for reply in replies.values())
+    assert replies["cmd-2"]["memory"]["pressure_ratio"] == pytest.approx(1.1)
 
 
 @pytest.mark.asyncio

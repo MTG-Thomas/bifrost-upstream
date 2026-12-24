@@ -168,6 +168,21 @@ def under_pressure(threshold: float) -> bool:
     return memory_ratio() > threshold
 
 
+def workflow_request_is_measured(request_bytes: int) -> bool:
+    """Whether a dispatched request came from the workflow's own runs or its
+    declared setting. One that happens to equal the default counts as assumed."""
+    return request_bytes != DEFAULT_WORKFLOW_REQUEST_BYTES
+
+
+def headroom_bytes(threshold: float) -> int:
+    """Real memory left below ``threshold`` of the container's limit, or of
+    the host's memory when the container has no limit."""
+    from src.services.execution.memory_monitor import get_cgroup_memory
+
+    _, limit = get_cgroup_memory()
+    return max(0, int((threshold - memory_ratio()) * (limit if limit > 0 else host_memory_bytes())))
+
+
 __all__ = [
     "AGENT_RUN_REQUEST_BYTES",
     "JOB_BASELINE_ESTIMATE_BYTES",
@@ -179,6 +194,7 @@ __all__ = [
     "MemoryBudget",
     "SUMMARY_REQUEST_BYTES",
     "WORKFLOW_REQUEST_MARGIN_BYTES",
+    "headroom_bytes",
     "host_memory_bytes",
     "measure_budget",
     "record_peak_growth",
@@ -186,5 +202,6 @@ __all__ = [
     "memory_ratio",
     "under_pressure",
     "workflow_request_bytes",
+    "workflow_request_is_measured",
     "workflow_request_sql",
 ]

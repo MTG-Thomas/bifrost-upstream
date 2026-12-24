@@ -569,6 +569,76 @@ def test_remote_admission_uses_launcher_pressure_ratio_not_unbounded_usage_ratio
     executor.settings = Mock(memory_pressure_threshold=.85)
 
     assert executor._under_pressure() is True
+    assert executor._headroom() == (0, bridge.read_at)
+
+    bridge.pressure_ratio = .35
+    assert executor._headroom() == (500, bridge.read_at)
+
+    bridge.sample_at -= 4
+    assert executor._headroom() == (0, bridge.read_at), "without monitor samples there is no room"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True], ids=["launched", "refused"])
+async def test_a_launch_reply_refreshes_the_launchers_memory_reading(refused) -> None:
+    bridge = Bridge(Mock(), {"current": 10, "limit": 1000, "requirements": {}, "hostname": "runner"}, LEASE)
+    bridge.read_at -= 2
+    before, sampled = bridge.read_at, bridge.sample_at
+    reply = bridge.pending["launch"] = asyncio.get_running_loop().create_future()
+
+    await bridge.receive({
+        "reply": "launch",
+        **({"error_type": "MemoryError", "error": "pressure"} if refused else {"result": {"pid": 7}}),
+        "memory": {"current": 300, "limit": 1000, "pressure_ratio": .4},
+    })
+
+    if refused:
+        with pytest.raises(MemoryError):
+            await reply
+    else:
+        assert await reply == {"pid": 7}
+    assert bridge.memory() == (300, 1000)
+    assert bridge.pressure_ratio == .4
+    assert bridge.read_at > before
+    assert bridge.sample_at == sampled, "only the monitor shows that it is still watching"
+
+    await bridge.receive({"event": "sample", "current": 310, "limit": 1000, "pressure_ratio": .41})
+    assert bridge.sample_at == bridge.read_at > sampled
+
+
+@pytest.mark.asyncio
+async def test_a_full_executor_looks_for_work_when_memory_clears_or_a_run_ends() -> None:
+    bridge = Bridge(Mock(), {"current": 900, "limit": 1000, "requirements": {}, "hostname": "runner"}, LEASE)
+    room = Mock()
+    bridge.admission = Admission(
+        budget_bytes=850, under_pressure=lambda: bridge.pressure_ratio >= .85,
+        headroom=lambda: (0, bridge.read_at), running_workflow_ids=set, workflow_growth=dict, on_room=room,
+    )
+    bridge.pool = Mock(handle_event=AsyncMock())
+    bridge.reconciliation_ready.set()
+
+    await bridge.receive({"event": "sample", "current": 900, "limit": 1000})
+    room.assert_not_called()
+    await bridge.receive({"event": "sample", "current": 400, "limit": 1000})
+    room.assert_called_once_with()
+
+    room.reset_mock()
+    bridge.pool.handle_event.side_effect = lambda event: room.assert_not_called()
+    await bridge.receive({"event": "result", "route_id": "run", "result": {}})
+    await asyncio.gather(*bridge.results)
+    room.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_does_not_make_an_old_memory_reading_look_new() -> None:
+    bridge = Bridge(Mock(), {"current": 10, "limit": 1000, "requirements": {}, "hostname": "runner"}, LEASE)
+    bridge.read_at -= 30
+    read_at = bridge.read_at
+
+    bridge.disconnect()
+    bridge.replace_socket(Mock(), LEASE)
+
+    assert bridge.read_at == read_at
 
 
 @pytest.mark.asyncio
@@ -926,7 +996,7 @@ async def test_an_adopted_agent_precondition_failure_releases_its_memory() -> No
     bridge.agents = Mock()
     worker = ApiExecutor(bridge, LEASE.worker_id)
     worker.admission = Admission(
-        budget_bytes=100, under_pressure=lambda: False,
+        budget_bytes=100, under_pressure=lambda: False, headroom=lambda: (0, 0.0),
         running_workflow_ids=set, workflow_growth=dict,
     )
     route = AgentRoute(route_id="adopted", run_id=LEASE.owner_id)
@@ -950,7 +1020,7 @@ async def test_api_rollout_settles_admission_then_releases_before_reconnect() ->
     bridge = Bridge(socket, {"current": 1, "limit": 100, "requirements": {}, "hostname": "runner"}, LEASE)
     worker = ApiExecutor(bridge, LEASE.worker_id)
     worker.admission = Admission(
-        budget_bytes=100, under_pressure=lambda: False, running_workflow_ids=set,
+        budget_bytes=100, under_pressure=lambda: False, headroom=lambda: (0, 0.0), running_workflow_ids=set,
         workflow_growth=dict, claims_open=worker._claims_open,
     )
     host = RemoteControlHost()

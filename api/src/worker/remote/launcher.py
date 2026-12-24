@@ -227,6 +227,8 @@ class Launcher:
         self._monitor_task: asyncio.Task[Any] | None = None
         self.failed = False
         self.pressure_threshold: float | None = None
+        # The last ratio sent to the API.
+        self.reported_pressure = 0.0
         self.dangerous_memory_ratio: float | None = None
         self.baseline_bytes: int | None = None
         self.retired = asyncio.Event()
@@ -439,6 +441,7 @@ class Launcher:
         action, payload = request["action"], request["payload"]
         try:
             response: dict[str, Any] = {}
+            reading: dict[str, Any] = {}
             if action == "solution_reply":
                 self.solution_calls.deliver(payload)
             elif action in ("workflow", "service"):
@@ -448,7 +451,6 @@ class Launcher:
                 # Parented by the dispatch, so the trace accounts for the
                 # template wait and fork between hand-off and the child.
                 with launch_span(payload["execution_id"], context):
-                    self.check_fork_pressure()
                     route_id = payload["route_id"]
                     if route_id in self.children or route_id in self.jobs:
                         raise ValueError("Duplicate route")
@@ -457,6 +459,9 @@ class Launcher:
                     async with self._template_lock:
                         if generation != self.session_generation:
                             return
+                        # After any wait for the lock: the launches ahead of
+                        # this one have taken memory since it arrived.
+                        self.check_fork_pressure()
                         pid, work, result = await asyncio.to_thread(
                             self.template.fork, worker_id=route_id, sdk_socket_path=None,
                         )
@@ -474,6 +479,7 @@ class Launcher:
                         context["sdk_invocation_socket"] = self.solution_calls.path
                     work.put_nowait((child.execution_id, context))
                 response["pid"] = pid
+                reading["memory"] = self.memory_reading()
             elif action in ("agent_run", "agent_summary"):
                 handler = "agent.run" if action == "agent_run" else payload["handler"]
                 if handler not in ("agent.run", "agent.summarize", "agent.summarize_backfill"):
@@ -558,11 +564,20 @@ class Launcher:
             else:
                 raise ValueError("Unknown launcher command")
             if generation == self.session_generation:
-                await self.send({"reply": request["id"], "result": response})
+                await self.send({"reply": request["id"], "result": response, **reading})
         except Exception as exc:
             if generation == self.session_generation:
-                await self.send({"reply": request["id"], "error_type": type(exc).__name__,
-                                 "error": str(exc)})
+                refusal = {"reply": request["id"], "error_type": type(exc).__name__, "error": str(exc)}
+                if isinstance(exc, MemoryError):
+                    refusal["memory"] = self.memory_reading()
+                await self.send(refusal)
+
+    def memory_reading(self) -> dict[str, Any]:
+        """Real memory now, for the API to admit the next run on. A launch
+        reply carries one, so that does not wait for the monitor's sample."""
+        current, limit = effective_memory_sample()
+        self.reported_pressure = memory_pressure_ratio()
+        return {"current": current, "limit": limit, "pressure_ratio": self.reported_pressure}
 
     def check_fork_pressure(self) -> None:
         """Refuse a fork while the launcher's memory is under pressure."""
@@ -818,9 +833,11 @@ class Launcher:
                     await asyncio.to_thread(self.template.collect_child_exit_statuses)
                 async with self._agent_template_lock:
                     await asyncio.to_thread(self.agent_template.collect_child_exit_statuses)
+            # An API told that memory is over the threshold claims nothing
+            # until it hears otherwise, so then every tick is sent.
+            if tick % 4 == 0 or self.reported_pressure >= (self.pressure_threshold or 1):
                 with contextlib.suppress(ConnectionError):
-                    await self.send({"event": "sample", "current": current, "limit": limit,
-                                     "pressure_ratio": memory_pressure_ratio(), "runs": samples})
+                    await self.send({"event": "sample", **self.memory_reading(), "runs": samples})
             tick += 1
             await asyncio.sleep(.25)
 
