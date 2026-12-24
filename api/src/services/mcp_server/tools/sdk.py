@@ -297,9 +297,13 @@ def _generate_error_docs() -> str:
     """Generate documentation for SDK error classes."""
     try:
         # Import to verify they exist (used in docstring examples)
-        import bifrost
-        _ = (bifrost.UserError, bifrost.WorkflowError, bifrost.ValidationError,
-             bifrost.IntegrationError, bifrost.ConfigurationError)
+        from bifrost import (  # noqa: F401
+            ConfigurationError,
+            IntegrationError,
+            UserError,
+            ValidationError,
+            WorkflowError,
+        )
 
         lines = ["## Error Classes", ""]
         lines.append("Use these errors to signal different failure modes in workflows:")

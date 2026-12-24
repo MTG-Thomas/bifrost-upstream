@@ -41,6 +41,19 @@ describe("SafeHTMLRenderer — rendering", () => {
 		expect(p?.textContent).toBe("hover me");
 	});
 
+	it.each([
+		["reports/2026/summary.html", "reports/2026/summary.html"],
+		["page1.html", "page1.html"],
+		["https://example.com/a", "https://example.com/a"],
+		["javascript:alert(1)", null],
+		["x-custom:payload", null],
+	])("keeps only safe link targets: %s", (href, expected) => {
+		const { container } = renderWithProviders(
+			<SafeHTMLRenderer html={`<a href="${href}">link</a>`} />,
+		);
+		expect(frameDocument(container).querySelector("a")?.getAttribute("href") ?? null).toBe(expected);
+	});
+
 	it("extracts body content when passed a full HTML document", () => {
 		const html = "<!DOCTYPE html><html><head><title>T</title></head><body><h1>Hi</h1></body></html>";
 		const { container } = renderWithProviders(

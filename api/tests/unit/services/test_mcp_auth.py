@@ -203,10 +203,8 @@ class TestCheckMcpAccess:
     async def test_denies_when_settings_cannot_be_loaded(self, auth_provider, monkeypatch):
         from src.services.mcp_server import config_service
 
-        monkeypatch.setattr(config_service, "_cached_config", config_service.MCPConfig())
-        monkeypatch.setattr(
-            config_service, "_cache_time", datetime.now(timezone.utc) - timedelta(minutes=2),
-        )
+        expired = datetime.now(timezone.utc) - timedelta(minutes=2)
+        monkeypatch.setattr(config_service, "_cache", (expired, config_service.MCPConfig()))
         db = AsyncMock()
         db.execute.side_effect = RuntimeError("configuration unavailable")
 

@@ -32,7 +32,7 @@ from sqlalchemy.orm import joinedload
 
 from shared.run_lineage import unattended_lineage
 from src.services.memory_requests import workflow_request_sql
-from src.models.orm.services import _SERVICE_LIVE_STATES, ServiceAttempt, ServiceDefinition, ServiceLog
+from src.models.orm.services import SERVICE_LIVE_STATES, ServiceAttempt, ServiceDefinition, ServiceLog
 from src.models.orm.workflows import Workflow
 from src.services.work_dispatch import WAKE_SERVICE, wake_pool_workers_after_commit
 
@@ -357,7 +357,7 @@ async def get_live_attempt(
         select(ServiceAttempt)
         .where(
             ServiceAttempt.service_id == service_id,
-            ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+            ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
         )
         .order_by(ServiceAttempt.created_at.desc())
     )
@@ -376,7 +376,7 @@ async def get_live_attempt_for_update(
         select(ServiceAttempt)
         .where(
             ServiceAttempt.service_id == service_id,
-            ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+            ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
         )
         .order_by(ServiceAttempt.created_at.desc())
         .with_for_update()
@@ -468,7 +468,7 @@ async def batch_list_embedding(
         select(ServiceAttempt)
         .where(
             ServiceAttempt.service_id.in_(service_ids),
-            ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+            ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
         )
         .order_by(ServiceAttempt.created_at.desc())
     )
@@ -649,7 +649,7 @@ def pending_service_statement(now: datetime) -> Select[tuple[ServiceDefinition]]
         select(ServiceAttempt.id)
         .where(
             ServiceAttempt.service_id == ServiceDefinition.id,
-            ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+            ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
         )
         .exists()
     )
@@ -773,7 +773,7 @@ async def _locked_live_attempt(
     now = now or _now()
     if (
         attempt is None
-        or attempt.state not in _SERVICE_LIVE_STATES
+        or attempt.state not in SERVICE_LIVE_STATES
         or attempt.lease_token != lease_token
         or attempt.lease_expires_at <= now
     ):
@@ -941,7 +941,7 @@ async def expire_leases(
     result = await db.execute(
         select(ServiceAttempt)
         .where(
-            ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+            ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
             ServiceAttempt.lease_expires_at <= now,
         )
         .order_by(ServiceAttempt.lease_expires_at.asc())

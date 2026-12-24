@@ -1,0 +1,12 @@
+{
+  "key": "pr:117",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Fork maintenance: clears code scanning alerts, with one small fix to links in HTML results.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/117"
+    ]
+  }
+}

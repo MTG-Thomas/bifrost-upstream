@@ -592,21 +592,19 @@ class TestMCPConfigService:
 class TestMCPConfigCache:
     """Tests for the MCP config caching."""
 
-    @pytest.mark.asyncio
-    async def test_invalidate_cache_clears_cached_values(self):
-        """Should clear cached config on invalidation."""
-        from src.services.mcp_server.config_service import (
-            invalidate_mcp_config_cache,
-        )
-
-        # Call invalidate
-        invalidate_mcp_config_cache()
-
-        # Import again to check values
+    async def test_config_is_reused_until_invalidated(self, monkeypatch):
         from src.services.mcp_server import config_service
 
-        assert config_service._cached_config is None
-        assert config_service._cache_time is None
+        configs = [config_service.MCPConfig(), config_service.MCPConfig()]
+        load = AsyncMock(side_effect=configs)
+        monkeypatch.setattr(config_service, "_cache", None)
+        monkeypatch.setattr(config_service.MCPConfigService, "get_config", load)
+
+        assert await config_service.get_mcp_config_cached(MagicMock()) is configs[0]
+        assert await config_service.get_mcp_config_cached(MagicMock()) is configs[0]
+        config_service.invalidate_mcp_config_cache()
+        assert await config_service.get_mcp_config_cached(MagicMock()) is configs[1]
+        assert load.await_count == 2
 
 
 # ==================== Tool Result Display Text Tests ====================

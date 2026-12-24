@@ -4,13 +4,16 @@ Covers _validate_spec_url:
 - https-only enforcement
 - public-IP enforcement (rejects private/loopback/etc.)
 - optional SDK_GENERATOR_ALLOWED_HOSTS allowlist
+
+and that load_spec_from_url requests the address that was checked.
 """
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
-from src.services.sdk_generator import _validate_spec_url
+from src.services.sdk_generator import _validate_spec_url, load_spec_from_url
 
 
 def _fake_getaddrinfo_public(_host: str, _port: int | None) -> list[tuple]:
@@ -107,3 +110,44 @@ def test_unresolvable_hostname_rejected(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("SDK_GENERATOR_ALLOWED_HOSTS", raising=False)
     with pytest.raises(ValueError, match="Cannot resolve hostname"):
         _validate_spec_url("https://nope.invalid/openapi.json")
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, response: httpx.Response) -> list[httpx.Request]:
+    """Answer the generator's requests with one response and record them."""
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response
+
+    monkeypatch.setattr("shared.url_safety.socket.getaddrinfo", _fake_getaddrinfo_public)
+    monkeypatch.delenv("SDK_GENERATOR_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setattr(
+        "src.services.sdk_generator.discovery_client",
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(handle), timeout=timeout),
+    )
+    return requests
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [("application/json", '{"openapi": "3.0.0"}'), ("application/yaml", "openapi: 3.0.0")],
+)
+async def test_loads_spec_from_the_checked_address(monkeypatch, content_type, body) -> None:
+    requests = _serve(monkeypatch, httpx.Response(200, headers={"content-type": content_type}, text=body))
+
+    assert await load_spec_from_url("https://api.example.com/spec?v=1") == {"openapi": "3.0.0"}
+
+    [request] = requests
+    assert str(request.url) == "https://1.1.1.1/spec?v=1"
+    assert request.headers["host"] == "api.example.com"
+    assert request.extensions["sni_hostname"] == "api.example.com"
+
+
+@pytest.mark.parametrize("status", [302, 404])
+async def test_redirects_and_errors_are_not_parsed(monkeypatch, status) -> None:
+    requests = _serve(monkeypatch, httpx.Response(status, headers={"location": "https://other.example.com"}))
+
+    with pytest.raises(ValueError, match=f"returned HTTP {status}"):
+        await load_spec_from_url("https://api.example.com/spec.json")
+    assert len(requests) == 1
