@@ -12022,7 +12022,7 @@
     "cli": 211,
     "manifest": 16,
     "mcp": 110,
-    "rest": 844,
+    "rest": 840,
     "sdk": 22
   },
   "schema_version": 1,
@@ -15749,35 +15749,7 @@
       {
         "method": "GET",
         "operation_id": "",
-        "path": "/api/metrics/executions/daily",
-        "reason": "REST operation has not entered the canonical operation catalog yet.",
-        "status": "missing_surface"
-      },
-      {
-        "method": "GET",
-        "operation_id": "",
         "path": "/api/metrics/executions/timeseries",
-        "reason": "REST operation has not entered the canonical operation catalog yet.",
-        "status": "missing_surface"
-      },
-      {
-        "method": "GET",
-        "operation_id": "",
-        "path": "/api/metrics/organizations",
-        "reason": "REST operation has not entered the canonical operation catalog yet.",
-        "status": "missing_surface"
-      },
-      {
-        "method": "GET",
-        "operation_id": "",
-        "path": "/api/metrics/resources",
-        "reason": "REST operation has not entered the canonical operation catalog yet.",
-        "status": "missing_surface"
-      },
-      {
-        "method": "GET",
-        "operation_id": "",
-        "path": "/api/metrics/snapshot",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
