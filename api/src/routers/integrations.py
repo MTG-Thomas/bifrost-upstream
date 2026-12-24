@@ -2666,7 +2666,7 @@ async def generate_sdk(
 
     try:
         # Generate the SDK
-        result = generate_sdk_from_url(
+        result = await generate_sdk_from_url(
             spec_url=request.spec_url,
             integration_name=integration.name,
             auth_type=request.auth_type,  # type: ignore
