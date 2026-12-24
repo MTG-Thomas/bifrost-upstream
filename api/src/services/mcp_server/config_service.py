@@ -189,8 +189,7 @@ class MCPConfigService:
 
 
 # Cached config for use in auth middleware
-_cached_config: MCPConfig | None = None
-_cache_time: datetime | None = None
+_cache: tuple[datetime, MCPConfig] | None = None
 _CACHE_TTL_SECONDS = 60  # Cache config for 1 minute
 
 
@@ -207,26 +206,20 @@ async def get_mcp_config_cached(session: AsyncSession) -> MCPConfig:
     Returns:
         Cached or fresh MCPConfig
     """
-    global _cached_config, _cache_time
+    global _cache
 
     now = datetime.now(timezone.utc)
+    if _cache is not None:
+        cached_at, config = _cache
+        if (now - cached_at).total_seconds() < _CACHE_TTL_SECONDS:
+            return config
 
-    # Check if cache is valid
-    if _cached_config is not None and _cache_time is not None:
-        age = (now - _cache_time).total_seconds()
-        if age < _CACHE_TTL_SECONDS:
-            return _cached_config
-
-    # Refresh cache
-    service = MCPConfigService(session)
-    _cached_config = await service.get_config()
-    _cache_time = now
-
-    return _cached_config
+    config = await MCPConfigService(session).get_config()
+    _cache = (now, config)
+    return config
 
 
 def invalidate_mcp_config_cache() -> None:
     """Invalidate the MCP config cache (call after updates)."""
-    global _cached_config, _cache_time
-    _cached_config = None
-    _cache_time = None
+    global _cache
+    _cache = None
