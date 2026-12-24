@@ -505,7 +505,6 @@ if TYPE_CHECKING:
     )
     from src.models.contracts.maintenance import (  # noqa: F401
         CleanupOrphanedResponse,
-        DocsIndexResponse,
         MaintenanceStatus,
         OrphanedEntity,
         PreflightIssueResponse,

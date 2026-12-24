@@ -446,7 +446,6 @@ if TYPE_CHECKING:
         UpdatePropertiesRequest,
         UpdatePropertiesResponse,
         CleanupOrphanedResponse,
-        DocsIndexResponse,
         MaintenanceStatus,
         OrphanedEntity,
         PreflightIssueResponse,
