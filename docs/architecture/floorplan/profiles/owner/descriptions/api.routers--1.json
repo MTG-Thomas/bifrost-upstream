@@ -306,10 +306,6 @@
       "name": "Delete an app file",
       "description": "Removes one file from an app's source."
     },
-    "GET /api/applications/{app_id}/render": {
-      "name": "Run app code",
-      "description": "Hands the browser all of an app's code already translated, so the app starts without a build step."
-    },
     "GET /api/applications/{app_id}/bundle-manifest": {
       "name": "Built app contents",
       "description": "Lists the files and details of an app's most recent build."

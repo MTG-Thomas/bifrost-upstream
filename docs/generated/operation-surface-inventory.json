@@ -1680,7 +1680,6 @@
         },
         "side_effects": [
           "replace dependency metadata",
-          "invalidate the Application render cache",
           "write manifest change through RepoSyncWriter"
         ],
         "summary": "Replace an Application's npm dependencies",
@@ -12022,7 +12021,7 @@
     "cli": 211,
     "manifest": 16,
     "mcp": 110,
-    "rest": 841,
+    "rest": 840,
     "sdk": 22
   },
   "schema_version": 1,
@@ -13979,13 +13978,6 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/applications/{app_id}/logo",
-        "reason": "REST operation has not entered the canonical operation catalog yet.",
-        "status": "missing_surface"
-      },
-      {
-        "method": "GET",
-        "operation_id": "",
-        "path": "/api/applications/{app_id}/render",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
