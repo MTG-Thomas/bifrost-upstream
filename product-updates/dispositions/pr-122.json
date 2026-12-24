@@ -1,0 +1,12 @@
+{
+  "key": "pr:122",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Performance work inside the worker and API. It adds no feature and changes no published contract.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/122"
+    ]
+  }
+}
