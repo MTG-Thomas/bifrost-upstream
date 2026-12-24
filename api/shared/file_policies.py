@@ -83,6 +83,8 @@ def evaluate_file_action(
     policies: FilePolicies,
     file: FilePolicyContext,
     user: Any,
+    *,
+    lookups: dict[int, bool] | None = None,
 ) -> bool:
     """OR across file policy rules for one action. Default deny."""
     for policy in policies.policies:
@@ -94,7 +96,7 @@ def evaluate_file_action(
             policy.when,  # type: ignore[arg-type]
             row={},
             user=user,
-            resolvers={"file": file.resolve},
+            resolvers={"file": file.resolve, "exists": lambda spec: bool(lookups and lookups.get(id(spec)))},
         ):
             return True
     return False

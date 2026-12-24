@@ -308,6 +308,7 @@ class FormCreate(BaseModel):
     """Input for creating a form."""
     name: str
     description: str | None = None
+    show_execution_after_signed_embed: bool = False
     confirmation_markdown: str = Field(
         default=DEFAULT_FORM_CONFIRMATION_MARKDOWN,
         max_length=MAX_FORM_CONFIRMATION_MARKDOWN_LENGTH,
@@ -330,6 +331,7 @@ class FormUpdate(BaseModel):
     """Input for updating a form."""
     name: str | None = None
     description: str | None = None
+    show_execution_after_signed_embed: bool | None = None
     confirmation_markdown: str | None = Field(
         default=None, max_length=MAX_FORM_CONFIRMATION_MARKDOWN_LENGTH
     )
@@ -360,6 +362,7 @@ class FormPublic(BaseModel):
     logo: str | None = None
     logo_url: str | None = None
     logo_version: str | None = None
+    show_execution_after_signed_embed: bool = False
     confirmation_markdown: str = DEFAULT_FORM_CONFIRMATION_MARKDOWN
     workflow_id: Annotated[str | None, WorkflowRef()] = None
     launch_workflow_id: Annotated[str | None, WorkflowRef()] = None
@@ -422,6 +425,7 @@ class FormPublic(BaseModel):
                 "logo": getattr(data, "logo", None),
                 "logo_url": getattr(data, "logo_url", None),
                 "logo_version": getattr(data, "logo_version", None),
+                "show_execution_after_signed_embed": getattr(data, "show_execution_after_signed_embed", False),
                 "confirmation_markdown": getattr(
                     data,
                     "confirmation_markdown",
@@ -462,6 +466,7 @@ class FormPublic(BaseModel):
                 "logo": getattr(data, "logo", None),
                 "logo_url": getattr(data, "logo_url", None),
                 "logo_version": getattr(data, "logo_version", None),
+                "show_execution_after_signed_embed": getattr(data, "show_execution_after_signed_embed", False),
                 "confirmation_markdown": getattr(
                     data,
                     "confirmation_markdown",
