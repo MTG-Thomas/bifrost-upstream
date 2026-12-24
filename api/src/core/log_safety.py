@@ -48,6 +48,7 @@ _LOG_ID_KEYS = (
     "worker_id",
     "workflow_id",
 )
+_LOG_ID_KEY_SET = frozenset(_LOG_ID_KEYS)
 
 
 class HandledErrorEvent(StrEnum):
@@ -72,6 +73,8 @@ def log_safe(value: Any, max_len: int = 200) -> str:
 
 def iter_log_ids(record: logging.LogRecord) -> Iterator[tuple[str, str | int | UUID]]:
     """Yield the correlation fields eligible for console output."""
+    if _LOG_ID_KEY_SET.isdisjoint(record.__dict__):
+        return
     for key in _LOG_ID_KEYS:
         value = record.__dict__.get(key)
         if isinstance(value, (str, int, UUID)) and not isinstance(value, bool):

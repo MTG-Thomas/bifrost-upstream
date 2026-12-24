@@ -47,13 +47,11 @@ _RUNTIME_TRANSPORT_LOGGERS = (
     "h11",
     "urllib3.connectionpool",
 )
+_RUNTIME_TRANSPORT_LOGGER_PREFIXES = tuple(f"{family}." for family in _RUNTIME_TRANSPORT_LOGGERS)
 
 
 def _is_runtime_transport_logger(name: str) -> bool:
-    return any(
-        name == family or name.startswith(f"{family}.")
-        for family in _RUNTIME_TRANSPORT_LOGGERS
-    )
+    return name in _RUNTIME_TRANSPORT_LOGGERS or name.startswith(_RUNTIME_TRANSPORT_LOGGER_PREFIXES)
 
 
 _RUNTIME_CREDENTIAL_HEADERS = (
@@ -124,11 +122,25 @@ def _sanitize_structured_header_values(message: str) -> str:
 
 def _sanitize_runtime_log_message(message: str, secret_values: set[str]) -> str:
     """Redact credentials from HTTP header renderings before they leave the engine."""
-    sanitized = _sanitize_structured_header_values(message)
-    sanitized = _RUNTIME_HEADER_LINE_RE.sub(
-        lambda match: f"{match.group(1)}[REDACTED]", sanitized
-    )
-    return redact_stream_text(sanitized, secret_values)
+    if _may_name_credential_header(message):
+        message = _sanitize_structured_header_values(message)
+        message = _RUNTIME_HEADER_LINE_RE.sub(
+            lambda match: f"{match.group(1)}[REDACTED]", message
+        )
+    return redact_stream_text(message, secret_values)
+
+
+def _may_name_credential_header(message: str) -> bool:
+    """Whether the header patterns could match; False only when they cannot.
+
+    Every name in ``_RUNTIME_CREDENTIAL_HEADERS`` contains one of these words.
+    Case-insensitive patterns also match a few non-ASCII letters that
+    ``lower()`` does not fold the same way, so such text always gets the scan.
+    """
+    if not message.isascii():
+        return True
+    lowered = message.lower()
+    return "authorization" in lowered or "cookie" in lowered
 
 
 def _redacted_traceback_lines(error: BaseException, secret_values: set[str]) -> list[str]:
@@ -148,8 +160,15 @@ class _RuntimeLogSanitizingFormatter(logging.Formatter):
         secret_values: Callable[[], set[str]],
     ) -> None:
         super().__init__()
-        self._formatter = formatter or logging.Formatter()
-        self._secret_values = secret_values
+        if isinstance(formatter, _RuntimeLogSanitizingFormatter):
+            # A nested scope replaces the outer formatter and masks both
+            # scopes' secrets together instead of sanitizing its output again.
+            outer_values = formatter._secret_values
+            self._formatter = formatter._formatter
+            self._secret_values = lambda: outer_values() | secret_values()
+        else:
+            self._formatter = formatter or logging.Formatter()
+            self._secret_values = secret_values
 
     def format(self, record: logging.LogRecord) -> str:
         record = copy.copy(record)
@@ -162,7 +181,26 @@ class _RuntimeLogSanitizingFormatter(logging.Formatter):
             for key, value in ids:
                 record.__dict__[key] = redact_secrets(str(value), secret_values)
         formatted = self._formatter.format(record)
-        return _sanitize_runtime_log_message(formatted, self._secret_values())
+        secret_values = self._secret_values()
+        sanitized = _sanitize_runtime_log_message(formatted, secret_values)
+        if sanitized == formatted:
+            return sanitized
+        # Masking can uncover a header name that ran on from a secret.
+        return _sanitize_runtime_log_message(sanitized, secret_values)
+
+
+def _set_logger_levels(levels: Mapping[logging.Logger, int]) -> None:
+    """Apply logger levels, invalidating the logging caches at most once.
+
+    ``Logger.setLevel`` clears the level cache of every logger in the process
+    on each call. Assign all levels first, then let one call clear the caches.
+    """
+    changed = [(target, level) for target, level in levels.items() if target.level != level]
+    for target, level in changed:
+        target.level = level
+    if changed:
+        target, level = changed[-1]
+        target.setLevel(level)
 
 
 @contextmanager
@@ -171,30 +209,25 @@ def _runtime_logging_scope(
     secret_values: Callable[[], set[str]],
 ) -> Iterator[None]:
     """Capture user DEBUG logs while keeping transport noise and credentials scoped."""
-    root_level = root_logger.level
-    handlers = list(root_logger.handlers)
-    handler_formatters = [(handler, handler.formatter) for handler in handlers]
+    handler_formatters = [(handler, handler.formatter) for handler in root_logger.handlers]
     logger_levels: dict[logging.Logger, int] = {}
     for name, candidate in logging.root.manager.loggerDict.items():
-        if not isinstance(candidate, logging.Logger):
-            continue
-        if _is_runtime_transport_logger(name):
+        if _is_runtime_transport_logger(name) and isinstance(candidate, logging.Logger):
             logger_levels[candidate] = candidate.level
     for family in _RUNTIME_TRANSPORT_LOGGERS:
         transport_logger = logging.getLogger(family)
         logger_levels.setdefault(transport_logger, transport_logger.level)
+    scoped_levels = {target: max(level, logging.INFO) for target, level in logger_levels.items()}
+    logger_levels[root_logger] = root_logger.level
+    scoped_levels[root_logger] = logging.DEBUG
 
     for handler, formatter in handler_formatters:
         handler.setFormatter(_RuntimeLogSanitizingFormatter(formatter, secret_values))
-    for transport_logger, level in logger_levels.items():
-        transport_logger.setLevel(max(level, logging.INFO))
-    root_logger.setLevel(logging.DEBUG)
+    _set_logger_levels(scoped_levels)
     try:
         yield
     finally:
-        root_logger.setLevel(root_level)
-        for transport_logger, level in logger_levels.items():
-            transport_logger.setLevel(level)
+        _set_logger_levels(logger_levels)
         for handler, formatter in handler_formatters:
             handler.setFormatter(formatter)
 
