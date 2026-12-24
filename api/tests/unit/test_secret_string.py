@@ -1,5 +1,15 @@
 import json
-from src.core.secret_string import SecretString, redact_secrets
+import uuid
+from collections import Counter, OrderedDict
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, NamedTuple
+from unittest.mock import Mock
+
+import pytest
+from pydantic import BaseModel
+
+from src.core.secret_string import REDACTED, SecretString, redact_secrets, redact_stream_text
 
 
 class TestSecretString:
@@ -259,3 +269,165 @@ def test_redact_overlapping_credentials_and_keep_ordinary_mapping_keys():
         "[REDACTED_KEY_2]": "[REDACTED]",
         "[REDACTED_KEY_3]": "[REDACTED]",
     }
+
+
+# ---- Equivalence with the original node-by-node scrubber ----
+
+
+def _reference_redact_text(value, secrets):
+    spans = []
+    for secret in secrets:
+        start = value.find(secret)
+        while start != -1:
+            end = start + len(secret)
+            following = value.find(secret, start + 1)
+            while following != -1 and following < end:
+                end = following + len(secret)
+                following = value.find(secret, following + 1)
+            spans.append((start, end))
+            start = following
+    if not spans:
+        return value
+    spans.sort()
+    active_start, active_end = spans[0]
+    pieces = [value[:active_start], REDACTED]
+    for start, end in spans[1:]:
+        if start < active_end:
+            active_end = max(active_end, end)
+            continue
+        pieces.extend((value[active_end:start], REDACTED))
+        active_end = end
+    pieces.append(value[active_end:])
+    return "".join(pieces)
+
+
+def _reference_redact(obj, secrets) -> Any:
+    """The scrubber before it was optimised: every node takes every check."""
+    if isinstance(obj, SecretString):
+        return REDACTED
+    if isinstance(obj, str):
+        return _reference_redact_text(obj, secrets)
+    if isinstance(obj, bytes):
+        text = obj.decode("utf-8", errors="surrogateescape")
+        return _reference_redact_text(text, secrets).encode("utf-8", errors="surrogateescape")
+    if isinstance(obj, dict):
+        redacted = {}
+        key_index = 0
+        for key, value in obj.items():
+            if isinstance(key, str) and _reference_redact(key, secrets) != key:
+                key_index += 1
+                key = f"[REDACTED_KEY_{key_index}]"
+                while key in obj:
+                    key_index += 1
+                    key = f"[REDACTED_KEY_{key_index}]"
+            redacted[key] = _reference_redact(value, secrets)
+        return redacted
+    if isinstance(obj, (list, tuple)):
+        redacted = [_reference_redact(item, secrets) for item in obj]
+        return redacted if isinstance(obj, list) else tuple(redacted)
+    if isinstance(obj, set):
+        return {_reference_redact(item, secrets) for item in obj}
+    if isinstance(obj, BaseModel):
+        return _reference_redact(obj.model_dump(), secrets)
+    return obj
+
+
+class _Login(BaseModel):
+    user: str
+    token: str
+    extra: dict[str, list[str]] = {}
+
+
+class _Color(StrEnum):
+    PLAIN = "plain"
+    SECRET = "prefix-hunter2"
+
+
+class _Rows(list):
+    pass
+
+
+class _Named(NamedTuple):
+    name: str
+    token: str
+
+
+class _Count(int):
+    pass
+
+
+_SECRETS = {"hunter2", "alphab", "habeta", "anana", "snow-雪", 'quo"te\\d', "line\nbreak", "abc"}
+_AWKWARD_VALUES = [
+    None, True, 0, 1.5, float("inf"), 10**5000, "", "abc", "hun", "hunter", "hunter2", "xhunter2x hunter2",
+    "before alphabeta after", "bananana", "hunter2hunter2", SecretString("unregistered"), SecretString("ab"),
+    _Color.PLAIN, _Color.SECRET, _Count(7), b"hunter2", b"\xffhunter2\x81", bytearray(b"hunter2"),
+    "snow-雪", "tail \ud800 hunter2", 'say quo"te\\d', "line\nbreak", uuid.UUID(int=1), datetime(2026, 1, 1),
+    [1, "hunter2", ["hunter2", ("hunter2", 2)]], ("a", "hunter2"), _Named("n", "hunter2"), _Rows(["hunter2"]),
+    {"hunter2", "plain", 3}, frozenset({"hunter2"}), {"k": "hunter2", "n": None},
+    {"hunter2": 1, "[REDACTED_KEY_1]": 2, "x-hunter2": {"hunter2": "hunter2"}},
+    {SecretString("ab"): 1, _Color.SECRET: 2, b"hunter2": 3, ("hunter2",): 4, 5: "hunter2", None: "x"},
+    {"short": SecretString("ab"), "plain": "ab"},
+    OrderedDict(hunter2="hunter2"), _Login(user="u", token="hunter2", extra={"hunter2": ["hunter2"]}),
+    [_Login(user="hunter2", token="t")], {"deep": [{"deeper": ({"deepest": "xhunter2"},)}]},
+]
+
+
+@pytest.mark.parametrize("secrets", [_SECRETS, {"hunter2"}, {"unrelated-token" * 40}, {"[REDACTED]", "hunter2"}, {"abc"}])
+@pytest.mark.parametrize("value", _AWKWARD_VALUES, ids=lambda value: type(value).__name__)
+def test_redaction_matches_the_original_scrubber(value, secrets):
+    usable = tuple(secret for secret in secrets if len(secret) >= 4)
+    expected = _reference_redact(value, usable) if usable else value
+
+    actual = redact_secrets(value, secrets)
+
+    assert actual == expected
+    assert type(actual) is type(expected)
+    # Equality alone cannot tell a SecretString or enum from its plain text.
+    assert _type_tree(actual) == _type_tree(expected)
+
+
+def _type_tree(value):
+    if isinstance(value, dict):
+        return type(value), [(_type_tree(key), _type_tree(item)) for key, item in value.items()]
+    if isinstance(value, (list, tuple)):
+        return type(value), [_type_tree(item) for item in value]
+    return type(value)
+
+
+@pytest.mark.parametrize("secret", ["hunter2", 'quo"te\\d', "it's", "line\nbreak", "tab\there", "snow-雪", "é12", "a\x7fbc", "abc"])
+def test_stream_text_redacts_every_printed_spelling_like_the_original(secret):
+    spellings = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1], repr(secret)[1:-1]}
+    usable = tuple(spelling for spelling in spellings if len(spelling) >= 4)
+    printed = "\n".join([
+        f"plain {secret} text", json.dumps({"k": secret}), json.dumps({"k": secret}, ensure_ascii=False), repr({"k": secret}),
+    ])
+
+    assert redact_stream_text(printed, {secret}) == _reference_redact_text(printed, usable)
+
+
+def test_redaction_visits_containers_and_long_text_but_not_every_scalar(monkeypatch):
+    """A 1 MB result has tens of thousands of scalars; each once cost a call."""
+    from src.core import secret_string
+
+    visited = []
+    original = secret_string._redact_recursive
+
+    def counting(obj, *args):
+        visited.append(type(obj))
+        return original(obj, *args)
+
+    monkeypatch.setattr(secret_string, "_redact_recursive", counting)
+    rows = [{"id": index, "ok": True, "gap": None, "short": "x", "note": "n" * 40} for index in range(100)]
+
+    assert redact_secrets({"rows": rows}, {"registered-secret"}) == {"rows": rows}
+    # The root, the list, and each row with its one text long enough to hold the secret.
+    assert Counter(visited) == {dict: 101, list: 1, str: 100}
+
+
+def test_plain_ascii_secrets_are_not_re_encoded_for_each_log_line(monkeypatch):
+    from src.core import secret_string
+
+    encode = Mock(side_effect=AssertionError("a bearer token prints as itself"))
+    monkeypatch.setattr(secret_string.json, "dumps", encode)
+
+    assert redact_stream_text("token eyJhbGciOi.abc-_x end", {"eyJhbGciOi.abc-_x"}) == "token [REDACTED] end"
