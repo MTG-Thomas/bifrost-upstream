@@ -1,12 +1,12 @@
 {
-  "key": "pr:109",
+  "key": "pr:110",
   "classification": "omit",
   "entry_ids": [],
   "reason": "Fork maintenance: removes API endpoints nothing calls; no new user-facing behavior.",
   "review": {
     "status": "approved",
     "evidence": [
-      "https://github.com/MTG-Thomas/bifrost-upstream/pull/109"
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/110"
     ]
   }
 }
