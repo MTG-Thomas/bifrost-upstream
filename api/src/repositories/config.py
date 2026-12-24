@@ -93,47 +93,7 @@ class ConfigRepository(OrgScopedRepository[ConfigModel]):  # type: ignore[type-v
 
         result = await self.session.execute(query)
         rows = result.all()
-
-        schemas = []
-        for row in rows:
-            config = row[0]
-            integration_name = row[1]
-
-            raw_value = (
-                config.value.get("value")
-                if isinstance(config.value, dict)
-                else config.value
-            )
-            display_value = (
-                SECRET_PLACEHOLDER
-                if config.config_type == ConfigTypeEnum.SECRET
-                else raw_value
-            )
-
-            schemas.append(
-                ConfigResponse(
-                    id=config.id,
-                    key=config.key,
-                    value=display_value,
-                    type=ConfigType(config.config_type.value)
-                    if config.config_type
-                    else ConfigType.STRING,
-                    scope="org" if config.organization_id else "GLOBAL",
-                    org_id=str(config.organization_id)
-                    if config.organization_id
-                    else None,
-                    integration_id=str(config.integration_id)
-                    if config.integration_id
-                    else None,
-                    integration_name=integration_name,
-                    description=config.description,
-                    required=config.required,
-                    position=config.position,
-                    updated_at=config.updated_at,
-                    updated_by=config.updated_by,
-                )
-            )
-        return schemas
+        return [self._to_response(row[0], integration_name=row[1]) for row in rows]
 
     async def list_configs_in_reach(
         self,
