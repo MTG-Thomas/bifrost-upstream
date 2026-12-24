@@ -227,6 +227,8 @@ class Launcher:
         self._monitor_task: asyncio.Task[Any] | None = None
         self.failed = False
         self.pressure_threshold: float | None = None
+        # The last ratio sent to the API.
+        self.reported_pressure = 0.0
         self.dangerous_memory_ratio: float | None = None
         self.baseline_bytes: int | None = None
         self.retired = asyncio.Event()
@@ -570,12 +572,12 @@ class Launcher:
                     refusal["memory"] = self.memory_reading()
                 await self.send(refusal)
 
-    @staticmethod
-    def memory_reading() -> dict[str, Any]:
-        """Real memory now, sent with a launch reply so the API admits the
-        next run on it instead of on the monitor's last sample."""
+    def memory_reading(self) -> dict[str, Any]:
+        """Real memory now, for the API to admit the next run on. A launch
+        reply carries one, so that does not wait for the monitor's sample."""
         current, limit = effective_memory_sample()
-        return {"current": current, "limit": limit, "pressure_ratio": memory_pressure_ratio()}
+        self.reported_pressure = memory_pressure_ratio()
+        return {"current": current, "limit": limit, "pressure_ratio": self.reported_pressure}
 
     def check_fork_pressure(self) -> None:
         """Refuse a fork while the launcher's memory is under pressure."""
@@ -831,9 +833,11 @@ class Launcher:
                     await asyncio.to_thread(self.template.collect_child_exit_statuses)
                 async with self._agent_template_lock:
                     await asyncio.to_thread(self.agent_template.collect_child_exit_statuses)
+            # An API told that memory is over the threshold claims nothing
+            # until it hears otherwise, so then every tick is sent.
+            if tick % 4 == 0 or self.reported_pressure >= (self.pressure_threshold or 1):
                 with contextlib.suppress(ConnectionError):
-                    await self.send({"event": "sample", "current": current, "limit": limit,
-                                     "pressure_ratio": memory_pressure_ratio(), "runs": samples})
+                    await self.send({"event": "sample", **self.memory_reading(), "runs": samples})
             tick += 1
             await asyncio.sleep(.25)
 

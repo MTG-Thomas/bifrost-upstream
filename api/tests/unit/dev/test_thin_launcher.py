@@ -105,6 +105,34 @@ async def test_deadline_reports_stage_before_immediate_termination(caplog):
 
 
 @pytest.mark.asyncio
+async def test_memory_is_reported_every_tick_until_the_api_knows_it_is_free():
+    launcher = _launcher(Mock())
+    launcher.template = launcher.agent_template = Mock()
+    launcher.pressure_threshold = .85
+    launcher.send = AsyncMock()
+
+    def reported() -> list[float]:
+        return [call.args[0]["pressure_ratio"] for call in launcher.send.await_args_list]
+
+    with (
+        patch("src.worker.remote.launcher.effective_memory_sample", return_value=(1, 100)),
+        patch("src.worker.remote.launcher.memory_pressure_ratio", return_value=.9) as ratio,
+    ):
+        task = asyncio.create_task(launcher.monitor())
+        try:
+            async with asyncio.timeout(1):
+                while len(reported()) < 2:
+                    await asyncio.sleep(.01)
+            ratio.return_value = .5
+            await asyncio.sleep(.6)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert reported() == [.9, .9, .5], "the next tick is quiet: the API knows"
+
+
+@pytest.mark.asyncio
 async def test_failed_template_replacement_marks_launcher_failed_and_closes_connection():
     socket = Mock(close=AsyncMock())
     launcher = _launcher(socket)

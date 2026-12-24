@@ -607,6 +607,29 @@ async def test_a_launch_reply_refreshes_the_launchers_memory_reading(refused) ->
 
 
 @pytest.mark.asyncio
+async def test_a_full_executor_looks_for_work_when_memory_clears_or_a_run_ends() -> None:
+    bridge = Bridge(Mock(), {"current": 900, "limit": 1000, "requirements": {}, "hostname": "runner"}, LEASE)
+    room = Mock()
+    bridge.admission = Admission(
+        budget_bytes=850, under_pressure=lambda: bridge.pressure_ratio >= .85,
+        headroom=lambda: (0, bridge.read_at), running_workflow_ids=set, workflow_growth=dict, on_room=room,
+    )
+    bridge.pool = Mock(handle_event=AsyncMock())
+    bridge.reconciliation_ready.set()
+
+    await bridge.receive({"event": "sample", "current": 900, "limit": 1000})
+    room.assert_not_called()
+    await bridge.receive({"event": "sample", "current": 400, "limit": 1000})
+    room.assert_called_once_with()
+
+    room.reset_mock()
+    bridge.pool.handle_event.side_effect = lambda event: room.assert_not_called()
+    await bridge.receive({"event": "result", "route_id": "run", "result": {}})
+    await asyncio.gather(*bridge.results)
+    room.assert_called_once_with()
+
+
+@pytest.mark.asyncio
 async def test_a_reconnect_does_not_make_an_old_memory_reading_look_new() -> None:
     bridge = Bridge(Mock(), {"current": 10, "limit": 1000, "requirements": {}, "hostname": "runner"}, LEASE)
     bridge.read_at -= 30

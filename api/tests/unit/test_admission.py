@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
+from unittest.mock import Mock
 
 from src.services.memory_requests import MIB
 from src.worker import admission as admission_module
@@ -25,6 +27,7 @@ def _gate(
     pressured: list[bool] | None = None,
     headroom: list[int] | None = None,
     read_at: float | None = None,
+    on_room: Callable[[], None] = lambda: None,
 ) -> Admission:
     children = running if running is not None else set()
     grown = growth if growth is not None else {}
@@ -36,7 +39,24 @@ def _gate(
         headroom=lambda: (room[0], time.monotonic() if read_at is None else read_at),
         running_workflow_ids=lambda: set(children),
         workflow_growth=lambda: dict(grown),
+        on_room=on_room,
     )
+
+
+def test_room_is_announced_when_memory_clears_or_a_run_ends() -> None:
+    pressure, room = [False], Mock()
+    gate = _gate(pressured=pressure, on_room=room)
+
+    for pressure[0] in (False, True, True):
+        gate.pressured()
+    room.assert_not_called()
+
+    for pressure[0] in (False, False):
+        gate.pressured()
+    room.assert_called_once_with()
+
+    gate.workflow_ended()
+    assert room.call_count == 2
 
 
 def test_a_run_reserves_its_request_or_its_growth_when_larger() -> None:

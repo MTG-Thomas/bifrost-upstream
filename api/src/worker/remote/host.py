@@ -304,6 +304,8 @@ class Bridge:
             self.current / self.limit if self.limit > 0 else 1.0
         )
         self.read_at = time.monotonic()
+        if self.admission is not None:
+            self.admission.pressured()
 
     async def receive(self, event: dict[str, Any]) -> None:
         if "reply" in event:
@@ -490,7 +492,7 @@ class Bridge:
         elif self.pool is None:
             return False
         else:
-            deliver = self.pool.handle_event
+            deliver = self._deliver_result
 
         # Completion may call SDK/Redis/DB or send a new command. Never
         # block this receiver, which must also deliver command replies. The
@@ -527,6 +529,11 @@ class Bridge:
 
         task.add_done_callback(reconnect_on_failure)
         return True
+
+    async def _deliver_result(self, event: dict[str, Any]) -> None:
+        await self.pool.handle_event(event)
+        if self.admission is not None:
+            self.admission.workflow_ended()
 
     def replace_socket(self, socket: WebSocket, lease: RemoteOwnerLease) -> None:
         """Fence the old socket while preserving the launcher's live routes."""

@@ -78,6 +78,7 @@ class Admission:
         running_workflow_ids: Callable[[], set[str]],
         workflow_growth: Callable[[], dict[str, int]],
         claims_open: Callable[[], bool] = lambda: True,
+        on_room: Callable[[], None] = lambda: None,
     ) -> None:
         """``under_pressure`` and ``headroom`` read real memory: whether it is
         over the threshold, and how many bytes below it is with the monotonic
@@ -85,11 +86,14 @@ class Admission:
         ``running_workflow_ids`` and ``workflow_growth`` come from the
         process pool: the runs whose children are alive, and how much each
         has grown since it started. ``claims_open`` is false while the
-        executor may not take new work for a reason other than memory."""
+        executor may not take new work for a reason other than memory.
+        ``on_room`` is called when memory may have become free, so a full
+        executor claims at once instead of when it next looks for work."""
         self.budget_bytes = budget_bytes
         self._under_pressure = under_pressure
         self._headroom = headroom
         self._claims_open = claims_open
+        self._on_room = on_room
         self._running_workflow_ids = running_workflow_ids
         self._workflow_growth = workflow_growth
         self._holds: dict[str, _Hold] = {}
@@ -120,7 +124,7 @@ class Admission:
         return hold.request_bytes if hold is not None else None
 
     def pressured(self) -> bool:
-        """Real memory over the threshold; logs each change."""
+        """Real memory over the threshold; reports each change."""
         pressured = self._under_pressure()
         if pressured != self._pressured:
             self._pressured = pressured
@@ -128,6 +132,7 @@ class Admission:
                 logger.warning("Executor is over its memory threshold; claiming nothing new")
             else:
                 logger.info("Executor is back under its memory threshold")
+                self._on_room()
         return pressured
 
     def close_claims(self) -> None:
@@ -202,6 +207,10 @@ class Admission:
         hold = self._holds.get(key)
         if hold is not None and hold.starting:
             hold.started_at = self._pause_after_start()
+
+    def workflow_ended(self) -> None:
+        """A workflow run's child ended: what it held is free."""
+        self._on_room()
 
     def release(self, key: str) -> None:
         self._holds.pop(key, None)
