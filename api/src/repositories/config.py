@@ -483,15 +483,6 @@ class ConfigRepository(OrgScopedRepository[ConfigModel]):  # type: ignore[type-v
 
         return self._sdk_entry(global_config) if global_config is not None else None
 
-    async def get_config_strict(self, key: str) -> ConfigModel | None:
-        """Get a config strictly in current org scope."""
-        query = select(self.model).where(
-            self.model.key == key,
-            self.model.organization_id == self.org_id,
-        )
-        result = await self.session.execute(query)
-        return result.scalar_one_or_none()
-
     async def set_config(
         self, request: SetConfigRequest, updated_by: str
     ) -> ConfigWrite:
