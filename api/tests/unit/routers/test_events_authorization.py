@@ -233,7 +233,9 @@ def _subscription_calls(source_id, subscription_id, principal, db):
 async def test_subscription_operations_check_the_source_then_its_own_subscription(
     db_session, operation
 ):
-    principal, home, foreign = await _scoped_person(db_session, "events.readwrite")
+    principal, home, foreign = await _scoped_person(
+        db_session, "events.read", "events.readwrite"
+    )
     source = await _source(db_session, home.id, "Contoso source")
     other = await _source(db_session, home.id, "Other Contoso source")
     hidden = await _source(db_session, foreign.id, "Fabrikam source")
