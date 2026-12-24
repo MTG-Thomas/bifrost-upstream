@@ -137,8 +137,12 @@ async def test_every_session_commits_on_success_and_rolls_back_on_error(monkeypa
 
     session.events.clear()
     error = ValueError("handler failed")
-    with pytest.raises(ValueError) as raised:
+
+    async def fail_in_session():
         async with open_session():
             raise error
+
+    with pytest.raises(ValueError) as raised:
+        await fail_in_session()
     assert raised.value is error
     assert session.events == ["rollback", "close"]
