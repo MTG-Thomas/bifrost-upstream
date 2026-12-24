@@ -177,6 +177,8 @@ export function AppCodeEditorLayout({
 			if (!response.ok) {
 				throw new Error(`Failed to save: ${response.statusText}`);
 			}
+			// The browser holds the connection open until the body is read.
+			await response.text();
 
 			toast.success("File saved", { description: currentFile.name });
 		},
