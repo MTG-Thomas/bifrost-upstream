@@ -1,7 +1,9 @@
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
+from sqlalchemy import delete
 
 from src.core.auth import ExecutionContext
 from src.models.contracts.policies import TablePolicies
@@ -10,9 +12,20 @@ from src.models.orm.tables import Table
 from src.routers import tables
 
 
+@pytest_asyncio.fixture
+async def committed_tables(async_session_factory):
+    """Ids of tables a test commits: a global one is visible to every other test."""
+    table_ids: list[UUID] = []
+    yield table_ids
+    async with async_session_factory() as session:
+        await session.execute(delete(Table).where(Table.id.in_(table_ids)))
+        await session.commit()
+
+
 @pytest.mark.asyncio
 async def test_policy_update_commits_before_notifying_subscribers(
     db_session,
+    committed_tables,
     monkeypatch,
 ):
     table = Table(
@@ -22,6 +35,7 @@ async def test_policy_update_commits_before_notifying_subscribers(
     )
     db_session.add(table)
     await db_session.commit()
+    committed_tables.append(table.id)
 
     events: list[str] = []
     original_commit = db_session.commit

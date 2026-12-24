@@ -690,11 +690,14 @@ async def _require_assignment_target(
     from src.services.user_role_assignments import RoleAssignmentError, check_role_change
 
     # Lock the user before any guard locks a role, the order identity
-    # provisioning uses, so the two can't deadlock.
+    # provisioning uses, so the two can't deadlock. FOR NO KEY UPDATE still
+    # serializes role changes but does not conflict with the FOR KEY SHARE
+    # taken by audit_logs.user_id foreign-key checks, so an audit row from a
+    # concurrent request cannot be silently swallowed by a savepoint failure.
     user = await session.scalar(
         select(UserORM)
         .where(UserORM.id == user_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     if user is None:
@@ -725,7 +728,7 @@ async def assign_users_to_role(
     role_id: UUID,
     user_ids: list[str],
 ) -> list[UUID]:
-    """Assign users to a role and return the newly assigned user IDs.
+    """Assign users to a role and return the user IDs to evict after commit.
 
     Each entry is a user UUID or an email address (resolved to a UUID;
     unresolvable entries are skipped with a warning, exactly like the
@@ -757,12 +760,12 @@ async def assign_users_to_role(
         raise RoleServiceError(409, "Builtin roles cannot be assigned entities")
     role = await _load_role_info(session, role_id)
 
-    # Track newly-assigned users so we can invalidate the per-user role cache.
-    # Skip users already assigned (no cache impact) and users that didn't resolve.
-    affected_user_ids: list[UUID] = []
-
+    # Resolve every entry before taking any user lock. The authorization step
+    # below locks each user; acquiring those locks in stable UUID
+    # order prevents two concurrent batches from deadlocking on each other's
+    # existing members. Duplicates collapse here as well.
+    resolved: set[UUID] = set()
     for user_id_str in user_ids:
-        # Try to parse as UUID, otherwise lookup by email
         try:
             user_uuid = UUID(user_id_str)
         except ValueError:
@@ -773,11 +776,31 @@ async def assign_users_to_role(
             if not user_uuid:
                 logger.warning(f"User {log_safe(user_id_str)} not found, skipping")
                 continue
+        resolved.add(user_uuid)
 
+    # Evict every authorized resolved user, including already-assigned ones:
+    # a prior eviction may have failed after the commit.
+    evict_user_ids: list[UUID] = []
+
+    for user_uuid in sorted(resolved, key=str):
         if is_system_account(user_uuid):
             raise RoleServiceError(422, SYSTEM_ACCOUNT_ROLE_MESSAGE)
 
-        # Check if already assigned
+        # Authorize before queuing any cache eviction: a caller must not be
+        # able to evict another organization's cached membership.
+        user = await _require_assignment_target(session, caller, operation, role, user_uuid)
+        if user is None:
+            logger.warning(f"User {log_safe(user_uuid)} not found, skipping")
+            continue
+        boundaries = default_boundaries(user.organization_id)
+        try:
+            check_boundaries(caller, reach, role, boundaries)
+        except RoleAssignmentError as exc:
+            raise RoleServiceError(exc.status_code, exc.detail) from None
+        evict_user_ids.append(user_uuid)
+
+        # Already-assigned users are still evicted (a prior eviction may have
+        # failed after the commit), but no insert is needed for them.
         existing = await session.execute(
             select(UserRoleORM).where(
                 UserRoleORM.user_id == user_uuid,
@@ -787,15 +810,6 @@ async def assign_users_to_role(
         if existing.scalar_one_or_none():
             continue
 
-        user = await _require_assignment_target(session, caller, operation, role, user_uuid)
-        if user is None:
-            logger.warning(f"User {log_safe(user_id_str)} not found, skipping")
-            continue
-        boundaries = default_boundaries(user.organization_id)
-        try:
-            check_boundaries(caller, reach, role, boundaries)
-        except RoleAssignmentError as exc:
-            raise RoleServiceError(exc.status_code, exc.detail) from None
         try:
             await insert_assignment(
                 session,
@@ -806,7 +820,6 @@ async def assign_users_to_role(
             )
         except RoleAssignmentError as exc:
             raise RoleServiceError(exc.status_code, exc.detail) from None
-        affected_user_ids.append(user_uuid)
 
     await session.flush()
     logger.info(f"Assigned users to role {log_safe(role_id)}")
@@ -818,7 +831,7 @@ async def assign_users_to_role(
         resource_id=role_id,
         details={"user_ids": user_ids},
     )
-    return affected_user_ids
+    return evict_user_ids
 
 
 async def remove_users_from_role(
@@ -841,14 +854,17 @@ async def remove_users_from_role(
     from src.services.authorization.enforce import operation_reach
 
     operation_reach(caller, operation)
-    holders = list(
-        (
-            await session.execute(
-                select(UserRoleORM.user_id).where(
-                    UserRoleORM.role_id == role_id, UserRoleORM.user_id.in_(user_ids)
+    holders = sorted(
+        set(
+            (
+                await session.execute(
+                    select(UserRoleORM.user_id).where(
+                        UserRoleORM.role_id == role_id, UserRoleORM.user_id.in_(user_ids)
+                    )
                 )
-            )
-        ).scalars()
+            ).scalars()
+        ),
+        key=str,
     )
     if not holders:
         return []

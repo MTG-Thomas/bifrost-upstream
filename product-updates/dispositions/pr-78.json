@@ -1,0 +1,1 @@
+{"classification":"omit","entry_ids":[],"key":"pr:78","reason":"Fork-side dependency security bump (dompurify 3.5.1, typescript-estree minimatch 11.0.10); no customer-facing behavior change.","review":{"evidence":["https://github.com/MTG-Thomas/bifrost-upstream/pull/78"],"status":"approved"}}
