@@ -1,0 +1,12 @@
+{
+  "key": "pr:125",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Changes tests only.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/125"
+    ]
+  }
+}

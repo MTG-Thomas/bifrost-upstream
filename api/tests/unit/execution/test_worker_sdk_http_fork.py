@@ -661,8 +661,12 @@ from bifrost.client import get_engine_socket_path
 _socket = get_engine_socket_path()
 
 _created = await tables.create({table_name!r}, description="fork-table")
-_listed_names = [t.name for t in await tables.list(scope={scope!r})]
-_listed_scope = [t.name for t in await tables.list()]
+# A list also shows global tables, which other tests may have left behind.
+def _own(listed):
+    return [t.name for t in listed if t.organization_id == {scope!r}]
+
+_listed_names = _own(await tables.list(scope={scope!r}))
+_listed_scope = _own(await tables.list())
 _dup = ""
 try:
     await tables.create({table_name!r})
@@ -719,7 +723,7 @@ _large_count = await tables.count({table_name!r}, scope={scope!r})
 
 _deleted = await tables.delete(_created.id)
 _auto_deleted = await tables.delete(_auto_doc.table_id)
-_after_delete = await tables.list(scope={scope!r})
+_after_delete = _own(await tables.list(scope={scope!r}))
 
 result = {{
     "used_socket": _socket is not None,
