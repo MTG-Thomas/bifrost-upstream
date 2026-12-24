@@ -12022,7 +12022,7 @@
     "cli": 211,
     "manifest": 16,
     "mcp": 110,
-    "rest": 831,
+    "rest": 832,
     "sdk": 22
   },
   "schema_version": 1,
@@ -13699,6 +13699,13 @@
         "method": "POST",
         "operation_id": "",
         "path": "/api/agent-runs/{run_id}/cancel",
+        "reason": "REST operation has not entered the canonical operation catalog yet.",
+        "status": "missing_surface"
+      },
+      {
+        "method": "POST",
+        "operation_id": "",
+        "path": "/api/agent-runs/{run_id}/dry-run",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },

@@ -61,6 +61,7 @@
 | GET | `/api/agent-runs/receipts/{receipt_id}` |
 | GET | `/api/agent-runs/{run_id}` |
 | POST | `/api/agent-runs/{run_id}/cancel` |
+| POST | `/api/agent-runs/{run_id}/dry-run` |
 | GET | `/api/agent-runs/{run_id}/flag-conversation` |
 | POST | `/api/agent-runs/{run_id}/flag-conversation/message` |
 | POST | `/api/agent-runs/{run_id}/regenerate-summary` |

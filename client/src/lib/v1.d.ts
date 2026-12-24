@@ -7067,6 +7067,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent-runs/{run_id}/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dry Run Agent Run
+         * @description Evaluate a proposed system prompt against a past run's transcript.
+         *
+         *     Single LLM call — does not re-execute tools. Returns a structured
+         *     verdict indicating whether the new prompt would produce the same
+         *     decision. Records an ``AIUsage`` row on the original run for cost
+         *     tracking (``sequence=8000``).
+         */
+        post: operations["dry_run_agent_run_api_agent_runs__run_id__dry_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent-runs/enqueue": {
         parameters: {
             query?: never;
@@ -19257,6 +19282,38 @@ export interface components {
             would_still_decide_same: boolean;
             /** Reasoning */
             reasoning: string;
+            /** Confidence */
+            confidence: number;
+            /**
+             * Evaluation Failed
+             * @default false
+             */
+            evaluation_failed: boolean;
+        };
+        /**
+         * DryRunRequest
+         * @description Evaluate a proposed system prompt against a single completed run.
+         */
+        DryRunRequest: {
+            /** Proposed Prompt */
+            proposed_prompt: string;
+        };
+        /**
+         * DryRunResponse
+         * @description Result of a single-run dry-run evaluation.
+         */
+        DryRunResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Would Still Decide Same */
+            would_still_decide_same: boolean;
+            /** Reasoning */
+            reasoning: string;
+            /** Alternative Action */
+            alternative_action?: string | null;
             /** Confidence */
             confidence: number;
             /**
@@ -48845,6 +48902,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dry_run_agent_run_api_agent_runs__run_id__dry_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DryRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunResponse"];
                 };
             };
             /** @description Validation Error */
