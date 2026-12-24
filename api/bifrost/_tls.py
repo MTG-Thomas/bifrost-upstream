@@ -13,8 +13,8 @@ import certifi
 _CacheKey = tuple[int, str, str, str | None, tuple[int, int, int] | None]
 
 _context_lock = threading.Lock()
-_cached_context: tuple[_CacheKey, ssl.SSLContext] | None = None
-_prepared_for_children = False
+# The last item says whether children this process forks may keep the context.
+_cached_context: tuple[_CacheKey, ssl.SSLContext, bool] | None = None
 
 
 def _reset_after_fork() -> None:
@@ -24,15 +24,14 @@ def _reset_after_fork() -> None:
     key. The permission ends here: this child may start threads, so its own
     children start empty.
     """
-    global _context_lock, _cached_context, _prepared_for_children
+    global _context_lock, _cached_context
 
     _context_lock = threading.Lock()
-    if _prepared_for_children and _cached_context is not None:
-        key, context = _cached_context
-        _cached_context = ((os.getpid(), *key[1:]), context)
+    if _cached_context is not None and _cached_context[2]:
+        key, context, _ = _cached_context
+        _cached_context = ((os.getpid(), *key[1:]), context, False)
     else:
         _cached_context = None
-    _prepared_for_children = False
 
 
 if hasattr(os, "register_at_fork"):
@@ -52,10 +51,10 @@ def prepare_context_for_children() -> None:
     A child still builds its own context when its trust environment or the
     bundle file differs from what was prepared.
     """
-    global _prepared_for_children
+    global _cached_context
 
-    shared_ssl_context()
-    _prepared_for_children = True
+    cache_key, context_kwargs = _trust_store()
+    _cached_context = (cache_key, ssl.create_default_context(**context_kwargs), True)
 
 
 def _trust_store() -> tuple[_CacheKey, dict[str, str]]:
@@ -106,5 +105,5 @@ def shared_ssl_context() -> ssl.SSLContext:
     cache_key, context_kwargs = _trust_store()
     with _context_lock:
         if _cached_context is None or _cached_context[0] != cache_key:
-            _cached_context = (cache_key, ssl.create_default_context(**context_kwargs))
+            _cached_context = (cache_key, ssl.create_default_context(**context_kwargs), False)
         return _cached_context[1]

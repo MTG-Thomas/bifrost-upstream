@@ -50,7 +50,7 @@ def test_ready_template_keeps_engine_warm_without_database_or_http_server():
         print(json.dumps({
             "loaded": sorted(sys.modules),
             "installs": installs,
-            "tls_prepared": sys.modules["bifrost._tls"]._prepared_for_children,
+            "tls_prepared": sys.modules["bifrost._tls"]._cached_context[2],
             "threads": len(os.listdir("/proc/self/task")),
             "redis_env_present": "BIFROST_REDIS_URL" in os.environ,
             "redis_alias_present": "REDIS_URL" in os.environ,
@@ -92,7 +92,7 @@ def test_unusable_ca_bundle_does_not_stop_the_template():
         from src.services.execution.template_process import _load_workflow_runtime
         assert _load_workflow_runtime(None) == {}
         from bifrost import _tls
-        assert not _tls._prepared_for_children
+        assert _tls._cached_context is None
         try:
             _tls.shared_ssl_context()
         except FileNotFoundError:
