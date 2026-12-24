@@ -157,12 +157,9 @@ def test_every_credential_header_is_covered_by_the_quick_check():
 
 
 def test_ordinary_log_lines_skip_the_header_patterns(monkeypatch):
-    class Untouched:
-        def __getattr__(self, name):
-            raise AssertionError("an ordinary line needs no header scan")
-
-    monkeypatch.setattr(engine, "_RUNTIME_HEADER_LINE_RE", Untouched())
-    monkeypatch.setattr(engine, "_RUNTIME_HEADER_STRUCTURED_RE", Untouched())
+    # Scanning with either would raise.
+    monkeypatch.setattr(engine, "_RUNTIME_HEADER_LINE_RE", None)
+    monkeypatch.setattr(engine, "_RUNTIME_HEADER_STRUCTURED_RE", None)
 
     assert engine._sanitize_runtime_log_message("Loaded workflow 'x' with token-1234", {"token-1234"}) == (
         "Loaded workflow 'x' with [REDACTED]"

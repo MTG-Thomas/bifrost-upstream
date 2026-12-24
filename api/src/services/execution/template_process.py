@@ -497,9 +497,9 @@ def _load_workflow_runtime(pipe: Connection) -> dict[str, Any] | None:
     import concurrent.futures.thread  # noqa: F401
 
     import anyio._backends._asyncio  # noqa: F401
-    import bifrost._logging  # noqa: F401
+    from bifrost import _logging  # noqa: F401
     import src.core.cache.data_provider_cache  # noqa: F401
-    import src.services.execution.simple_worker  # noqa: F401
+    from src.services.execution import simple_worker  # noqa: F401
     from bifrost._tls import prepare_context_for_children
 
     # This process is single-threaded and makes no TLS connection. An unusable

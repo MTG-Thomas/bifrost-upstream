@@ -124,14 +124,19 @@ def test_child_without_workspace_modules_leaves_loaded_modules_untouched(_clean_
     from src.services.execution import virtual_import
     from src.services.execution.workspace_modules import clear_workspace_modules
 
-    class Untouchable(types.ModuleType):
+    reads: list[str] = []
+
+    class Watched(types.ModuleType):
         def __getattribute__(self, name):
-            raise AssertionError(f"read {name} of an unrelated module")
+            reads.append(name)
+            return super().__getattribute__(name)
 
     monkeypatch.setattr(virtual_import, "_workspace_modules_loaded", False)
-    monkeypatch.setitem(sys.modules, "unrelated_platform_module", Untouchable("unrelated_platform_module"))
+    monkeypatch.setitem(sys.modules, "unrelated_platform_module", Watched("unrelated_platform_module"))
 
     clear_workspace_modules()
+
+    assert reads == []
 
 
 @pytest.mark.parametrize("kind", ["module", "namespace"])
