@@ -1795,7 +1795,7 @@ def test_shared_service_has_no_transport_imports():
     import ast
     from pathlib import Path
 
-    import shared.sdk_workflow_execution as service
+    from shared import sdk_workflow_execution as service
 
     tree = ast.parse(Path(service.__file__).read_text())
     imported = set()

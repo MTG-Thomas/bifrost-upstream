@@ -693,7 +693,7 @@ class TestCreateHandler:
 
     async def test_handler_adapter_parity(self, db_session):
         """The handler passes authoritative scalars through and wraps the result."""
-        import shared.sdk_table_metadata as svc
+        from shared import sdk_table_metadata as svc
         from src.routers.cli import cli_create_table
 
         org = await _seed_org(db_session)
@@ -773,7 +773,7 @@ class TestListService:
 
     async def test_list_external_keeps_literal_identity_after_reach_check(self, db_session):
         """Repository cascade preserves the external marker after authorization."""
-        import shared.sdk_table_metadata as svc
+        from shared import sdk_table_metadata as svc
 
         org = await _seed_org(db_session)
         tag = uuid4().hex[:8]
@@ -803,7 +803,7 @@ class TestListService:
 
     async def test_list_uses_authorized_target_repository(self, db_session):
         """The repository receives an already reach-checked target."""
-        import shared.sdk_table_metadata as svc
+        from shared import sdk_table_metadata as svc
 
         org = await _seed_org(db_session)
         captured = {}
@@ -937,7 +937,7 @@ class TestDeleteHandler:
 
     async def test_handler_adapter_parity(self, db_session):
         """The handler passes table_id/org_id through and maps False to 404."""
-        import shared.sdk_table_metadata as svc
+        from shared import sdk_table_metadata as svc
         from src.routers.tables import delete_table
 
         org = await _seed_org(db_session)
