@@ -457,7 +457,6 @@ if TYPE_CHECKING:
         NotificationPublic,
         NotificationStatus,
         NotificationUpdate,
-        UploadLockInfo,
     )
     from src.models.contracts.external_mcp import (  # noqa: F401
         MCPServerCreate,
@@ -564,15 +563,10 @@ if TYPE_CHECKING:
         DependencyAvailabilityResponse,
     )
     from src.models.contracts.platform import (  # noqa: F401
-        PoolDetail,
         PoolsListResponse,
-        PoolStatsResponse,
         PoolSummary,
-        ProcessInfo,
         QueueItem,
         QueueStatusResponse,
-        RecycleProcessRequest,
-        RecycleProcessResponse,
         StuckHistoryResponse,
         StuckWorkflowStats,
     )

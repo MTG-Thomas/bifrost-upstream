@@ -61,7 +61,6 @@
 | GET | `/api/agent-runs/receipts/{receipt_id}` |
 | GET | `/api/agent-runs/{run_id}` |
 | POST | `/api/agent-runs/{run_id}/cancel` |
-| POST | `/api/agent-runs/{run_id}/dry-run` |
 | GET | `/api/agent-runs/{run_id}/flag-conversation` |
 | POST | `/api/agent-runs/{run_id}/flag-conversation/message` |
 | POST | `/api/agent-runs/{run_id}/regenerate-summary` |
@@ -75,13 +74,11 @@
 | DELETE | `/api/agents/{agent_id}` |
 | GET | `/api/agents/{agent_id}` |
 | PUT | `/api/agents/{agent_id}` |
-| GET | `/api/agents/{agent_id}/delegations` |
 | DELETE | `/api/agents/{agent_id}/logo` |
 | GET | `/api/agents/{agent_id}/logo` |
 | POST | `/api/agents/{agent_id}/logo` |
 | POST | `/api/agents/{agent_id}/promote` |
 | GET | `/api/agents/{agent_id}/stats` |
-| GET | `/api/agents/{agent_id}/tools` |
 | POST | `/api/agents/{agent_id}/tuning-session` |
 | POST | `/api/agents/{agent_id}/tuning-session/apply` |
 | POST | `/api/agents/{agent_id}/tuning-session/dry-run` |
@@ -103,7 +100,6 @@
 | POST | `/api/applications/{app_id}/embed-secrets` |
 | DELETE | `/api/applications/{app_id}/embed-secrets/{secret_id}` |
 | PATCH | `/api/applications/{app_id}/embed-secrets/{secret_id}` |
-| GET | `/api/applications/{app_id}/export` |
 | GET | `/api/applications/{app_id}/files` |
 | POST | `/api/applications/{app_id}/files/move` |
 | DELETE | `/api/applications/{app_id}/files/{file_path}` |
@@ -471,8 +467,6 @@
 | GET | `/api/metrics/workflows` |
 | GET | `/api/model-catalog/names` |
 | GET | `/api/notifications` |
-| DELETE | `/api/notifications/locks/upload` |
-| GET | `/api/notifications/locks/upload` |
 | DELETE | `/api/notifications/{notification_id}` |
 | GET | `/api/notifications/{notification_id}` |
 | GET | `/api/oauth/assertion-sources` |
@@ -482,10 +476,8 @@
 | GET | `/api/oauth/connections/{connection_name}` |
 | PUT | `/api/oauth/connections/{connection_name}` |
 | POST | `/api/oauth/connections/{connection_name}/authorize` |
-| POST | `/api/oauth/connections/{connection_name}/cancel` |
 | POST | `/api/oauth/connections/{connection_name}/refresh` |
 | GET | `/api/oauth/credentials/{connection_name}` |
-| POST | `/api/oauth/refresh_all` |
 | GET | `/api/oauth/refresh_job_status` |
 | GET | `/api/organizations` |
 | POST | `/api/organizations` |
@@ -508,10 +500,7 @@
 | GET | `/api/platform/workers` |
 | GET | `/api/platform/workers/instances` |
 | GET | `/api/platform/workers/metrics` |
-| GET | `/api/platform/workers/stats` |
-| GET | `/api/platform/workers/{worker_id}` |
 | POST | `/api/platform/workers/{worker_id}/drain` |
-| POST | `/api/platform/workers/{worker_id}/processes/{pid}/recycle` |
 | POST | `/api/platform/workers/{worker_id}/recycle-all` |
 | GET | `/api/policy-rules` |
 | POST | `/api/policy-rules` |
@@ -700,7 +689,6 @@
 | POST | `/api/threads/{thread_id}/share` |
 | DELETE | `/api/threads/{thread_id}/share/{grant_id}` |
 | GET | `/api/tools` |
-| GET | `/api/tools/system` |
 | GET | `/api/users` |
 | POST | `/api/users` |
 | PATCH | `/api/users/bulk` |
@@ -774,7 +762,6 @@
 | GET | `/auth/me` |
 | DELETE | `/auth/mfa` |
 | POST | `/auth/mfa/login` |
-| GET | `/auth/mfa/recovery-codes/count` |
 | POST | `/auth/mfa/recovery-codes/regenerate` |
 | POST | `/auth/mfa/setup` |
 | GET | `/auth/mfa/status` |

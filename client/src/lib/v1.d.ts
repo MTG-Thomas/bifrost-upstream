@@ -1202,29 +1202,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/auth/mfa/recovery-codes/count": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Recovery Codes Count
-         * @description Get count of remaining unused recovery codes.
-         *
-         *     Returns:
-         *         Total and remaining recovery code counts
-         */
-        get: operations["get_recovery_codes_count_auth_mfa_recovery_codes_count_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/auth/mfa/trusted-devices": {
         parameters: {
             query?: never;
@@ -5099,26 +5076,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/oauth/connections/{connection_name}/cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Cancel OAuth authorization
-         * @description Cancel pending OAuth authorization and reset to not_connected
-         */
-        post: operations["cancel_authorization_api_oauth_connections__connection_name__cancel_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/oauth/connections/{connection_name}/refresh": {
         parameters: {
             query?: never;
@@ -5193,26 +5150,6 @@ export interface paths {
         get: operations["get_refresh_job_status_api_oauth_refresh_job_status_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/oauth/refresh_all": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger refresh of all OAuth tokens
-         * @description Manually trigger refresh of all OAuth tokens (Platform admin only)
-         */
-        post: operations["trigger_refresh_all_api_oauth_refresh_all_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6416,40 +6353,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/notifications/locks/upload": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Upload Lock Status
-         * @description Check the current upload lock status (admin only).
-         *
-         *     Used by admins to monitor file uploads and manage locks.
-         *
-         *     Returns:
-         *         Upload lock information
-         */
-        get: operations["get_upload_lock_status_api_notifications_locks_upload_get"];
-        put?: never;
-        post?: never;
-        /**
-         * Force Release Upload Lock
-         * @description Force release the upload lock (admin only).
-         *
-         *     Use this only for stuck locks that didn't release properly.
-         *
-         *     Raises:
-         *         404 if no lock exists
-         */
-        delete: operations["force_release_upload_lock_api_notifications_locks_upload_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/profile": {
         parameters: {
             query?: never;
@@ -6875,46 +6778,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agents/{agent_id}/tools": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Agent Tools
-         * @description Get tools assigned to an agent.
-         */
-        get: operations["get_agent_tools_api_agents__agent_id__tools_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/{agent_id}/delegations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Agent Delegations
-         * @description Get agents this agent can delegate to.
-         */
-        get: operations["get_agent_delegations_api_agents__agent_id__delegations_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/agents/{agent_id}/logo": {
         parameters: {
             query?: never;
@@ -7198,31 +7061,6 @@ export interface paths {
          * @description Reset summary state and re-enqueue a summarization job. Admin-only.
          */
         post: operations["regenerate_summary_api_agent_runs__run_id__regenerate_summary_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent-runs/{run_id}/dry-run": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Dry Run Agent Run
-         * @description Evaluate a proposed system prompt against a past run's transcript.
-         *
-         *     Single LLM call — does not re-execute tools. Returns a structured
-         *     verdict indicating whether the new prompt would produce the same
-         *     decision. Records an ``AIUsage`` row on the original run for cost
-         *     tracking (``sequence=8000``).
-         */
-        post: operations["dry_run_agent_run_api_agent_runs__run_id__dry_run_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9731,29 +9569,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tools/system": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List System Tools Endpoint
-         * @description List system tools only.
-         *
-         *     Convenience endpoint that returns only built-in platform tools.
-         *     Equivalent to GET /api/tools?type=system
-         */
-        get: operations["list_system_tools_endpoint_api_tools_system_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/mcp/gateway/capabilities/search": {
         parameters: {
             query?: never;
@@ -12187,29 +12002,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/applications/{app_id}/export": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Export application to JSON
-         * @description Export full application to JSON for GitHub sync/portability.
-         *
-         *     Returns the complete application structure including all files.
-         *     Pass version_id to export a specific version, or omit to export draft.
-         */
-        get: operations["export_application_api_applications__app_id__export_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/applications/{app_id}/rollback": {
         parameters: {
             query?: never;
@@ -12907,26 +12699,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/platform/workers/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get pool statistics
-         * @description Get aggregated statistics across all process pools
-         */
-        get: operations["get_pool_stats_api_platform_workers_stats_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/platform/workers": {
         parameters: {
             query?: never;
@@ -12941,46 +12713,6 @@ export interface paths {
         get: operations["list_pools_api_platform_workers_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/platform/workers/{worker_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get pool details
-         * @description Get detailed information about a specific process pool including all processes
-         */
-        get: operations["get_pool_api_platform_workers__worker_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/platform/workers/{worker_id}/processes/{pid}/recycle": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Recycle a process
-         * @description Trigger manual recycle of a process in the pool via Redis pub/sub
-         */
-        post: operations["recycle_process_api_platform_workers__worker_id__processes__pid__recycle_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19525,38 +19257,6 @@ export interface components {
             would_still_decide_same: boolean;
             /** Reasoning */
             reasoning: string;
-            /** Confidence */
-            confidence: number;
-            /**
-             * Evaluation Failed
-             * @default false
-             */
-            evaluation_failed: boolean;
-        };
-        /**
-         * DryRunRequest
-         * @description Evaluate a proposed system prompt against a single completed run.
-         */
-        DryRunRequest: {
-            /** Proposed Prompt */
-            proposed_prompt: string;
-        };
-        /**
-         * DryRunResponse
-         * @description Result of a single-run dry-run evaluation.
-         */
-        DryRunResponse: {
-            /**
-             * Run Id
-             * Format: uuid
-             */
-            run_id: string;
-            /** Would Still Decide Same */
-            would_still_decide_same: boolean;
-            /** Reasoning */
-            reasoning: string;
-            /** Alternative Action */
-            alternative_action?: string | null;
             /** Confidence */
             confidence: number;
             /**
@@ -28593,50 +28293,6 @@ export interface components {
             errors?: components["schemas"]["PolicyValidationError"][];
         };
         /**
-         * PoolDetail
-         * @description Detailed pool information including all processes.
-         */
-        PoolDetail: {
-            /** Worker Id */
-            worker_id: string;
-            /** Hostname */
-            hostname?: string | null;
-            /** Status */
-            status?: string | null;
-            /** Started At */
-            started_at?: string | null;
-            /** Last Heartbeat */
-            last_heartbeat?: string | null;
-            /** Processes */
-            processes?: components["schemas"]["ProcessInfo"][];
-        };
-        /**
-         * PoolStatsResponse
-         * @description Response for pool statistics endpoint.
-         */
-        PoolStatsResponse: {
-            /**
-             * Total Pools
-             * @description Number of registered pools
-             */
-            total_pools: number;
-            /**
-             * Total Processes
-             * @description Total processes across all pools
-             */
-            total_processes: number;
-            /**
-             * Total Idle
-             * @description Total idle processes across all pools
-             */
-            total_idle: number;
-            /**
-             * Total Busy
-             * @description Total busy processes across all pools
-             */
-            total_busy: number;
-        };
-        /**
          * PoolSummary
          * @description Summary of a process pool for list endpoint.
          */
@@ -28752,62 +28408,6 @@ export interface components {
              * @description Non-blocking warnings
              */
             warnings?: components["schemas"]["PreflightIssueResponse"][];
-        };
-        /**
-         * ProcessInfo
-         * @description Information about a worker process in the pool.
-         */
-        ProcessInfo: {
-            /**
-             * Process Id
-             * @description Internal process handle ID (e.g., 'process-1')
-             */
-            process_id: string;
-            /**
-             * Pid
-             * @description OS process ID
-             */
-            pid: number;
-            /**
-             * State
-             * @description Current process state: idle, busy, or killed
-             * @enum {string}
-             */
-            state: "idle" | "busy" | "killed";
-            /**
-             * Current Execution Id
-             * @description Execution ID if state is busy
-             */
-            current_execution_id?: string | null;
-            /**
-             * Executions Completed
-             * @description Number of executions this process has completed
-             * @default 0
-             */
-            executions_completed: number;
-            /**
-             * Started At
-             * @description ISO timestamp when process was spawned
-             */
-            started_at?: string | null;
-            /**
-             * Uptime Seconds
-             * @description Seconds since process was spawned
-             * @default 0
-             */
-            uptime_seconds: number;
-            /**
-             * Memory Mb
-             * @description Process memory usage in MB
-             * @default 0
-             */
-            memory_mb: number;
-            /**
-             * Is Alive
-             * @description Whether the OS process is still running
-             * @default true
-             */
-            is_alive: boolean;
         };
         /** ProductUpdateAsset */
         ProductUpdateAsset: {
@@ -29283,16 +28883,6 @@ export interface components {
             boundaries: components["schemas"]["RoleBoundaryInput"][];
         };
         /**
-         * RecoveryCodesCountResponse
-         * @description Recovery codes count response.
-         */
-        RecoveryCodesCountResponse: {
-            /** Total */
-            total: number;
-            /** Remaining */
-            remaining: number;
-        };
-        /**
          * RecoveryCodesResponse
          * @description Recovery codes response.
          */
@@ -29347,33 +28937,6 @@ export interface components {
             worker_id: string;
             /** Processes Affected */
             processes_affected: number;
-        };
-        /**
-         * RecycleProcessRequest
-         * @description Request to recycle a specific process in a pool.
-         */
-        RecycleProcessRequest: {
-            /**
-             * Reason
-             * @description Reason for the recycle request (for audit logging)
-             */
-            reason?: string | null;
-        };
-        /**
-         * RecycleProcessResponse
-         * @description Response from recycle request.
-         */
-        RecycleProcessResponse: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Worker Id */
-            worker_id: string;
-            /** Process Id */
-            process_id?: string | null;
-            /** Pid */
-            pid?: number | null;
         };
         /**
          * RefreshJobRun
@@ -34387,42 +33950,6 @@ export interface components {
             new_etag: string;
         };
         /**
-         * UploadLockInfo
-         * @description Information about an active upload lock.
-         */
-        UploadLockInfo: {
-            /**
-             * Locked
-             * @description Whether upload is currently locked
-             */
-            locked: boolean;
-            /**
-             * Owner User Id
-             * @description User ID holding the lock
-             */
-            owner_user_id?: string | null;
-            /**
-             * Owner Email
-             * @description Email of user holding the lock
-             */
-            owner_email?: string | null;
-            /**
-             * Operation
-             * @description Description of the operation
-             */
-            operation?: string | null;
-            /**
-             * Locked At
-             * @description When lock was acquired
-             */
-            locked_at?: string | null;
-            /**
-             * Expires At
-             * @description When lock expires
-             */
-            expires_at?: string | null;
-        };
-        /**
          * UploadedFileMetadata
          * @description Metadata for uploaded file that workflows can use to access the file.
          *
@@ -38414,26 +37941,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_recovery_codes_count_auth_mfa_recovery_codes_count_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RecoveryCodesCountResponse"];
                 };
             };
         };
@@ -45869,37 +45376,6 @@ export interface operations {
             };
         };
     };
-    cancel_authorization_api_oauth_connections__connection_name__cancel_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                connection_name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OAuthConnectionDetail"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     refresh_token_api_oauth_connections__connection_name__refresh_post: {
         parameters: {
             query?: never;
@@ -46013,26 +45489,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RefreshJobStatusResponse"];
-                };
-            };
-        };
-    };
-    trigger_refresh_all_api_oauth_refresh_all_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlatformJobAccepted"];
                 };
             };
         };
@@ -47935,44 +47391,6 @@ export interface operations {
             };
         };
     };
-    get_upload_lock_status_api_notifications_locks_upload_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UploadLockInfo"];
-                };
-            };
-        };
-    };
-    force_release_upload_lock_api_notifications_locks_upload_delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     get_profile_api_profile_get: {
         parameters: {
             query?: never;
@@ -48892,70 +48310,6 @@ export interface operations {
             };
         };
     };
-    get_agent_tools_api_agents__agent_id__tools_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agent_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_agent_delegations_api_agents__agent_id__delegations_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agent_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentSummary"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     get_agent_logo_api_agents__agent_id__logo_get: {
         parameters: {
             query?: never;
@@ -49491,41 +48845,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    dry_run_agent_run_api_agent_runs__run_id__dry_run_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                run_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DryRunRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DryRunResponse"];
                 };
             };
             /** @description Validation Error */
@@ -54571,26 +53890,6 @@ export interface operations {
             };
         };
     };
-    list_system_tools_endpoint_api_tools_system_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ToolsResponse"];
-                };
-            };
-        };
-    };
     search_gateway_capabilities_api_mcp_gateway_capabilities_search_post: {
         parameters: {
             query?: never;
@@ -59454,40 +58753,6 @@ export interface operations {
             };
         };
     };
-    export_application_api_applications__app_id__export_get: {
-        parameters: {
-            query?: {
-                /** @description Version UUID to export (defaults to draft) */
-                version_id?: string | null;
-            };
-            header?: never;
-            path: {
-                app_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApplicationPublic"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     rollback_application_api_applications__app_id__rollback_post: {
         parameters: {
             query?: never;
@@ -60811,26 +60076,6 @@ export interface operations {
             };
         };
     };
-    get_pool_stats_api_platform_workers_stats_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PoolStatsResponse"];
-                };
-            };
-        };
-    };
     list_pools_api_platform_workers_get: {
         parameters: {
             query?: never;
@@ -60847,73 +60092,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PoolsListResponse"];
-                };
-            };
-        };
-    };
-    get_pool_api_platform_workers__worker_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                worker_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PoolDetail"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    recycle_process_api_platform_workers__worker_id__processes__pid__recycle_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                worker_id: string;
-                pid: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["RecycleProcessRequest"] | null;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RecycleProcessResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
