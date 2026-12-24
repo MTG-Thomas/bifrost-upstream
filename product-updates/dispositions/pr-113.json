@@ -1,12 +1,12 @@
 {
-  "key": "pr:112",
+  "key": "pr:113",
   "classification": "omit",
   "entry_ids": [],
   "reason": "Fork maintenance: removes a maintenance action that could only report that it was skipped.",
   "review": {
     "status": "approved",
     "evidence": [
-      "https://github.com/MTG-Thomas/bifrost-upstream/pull/112"
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/113"
     ]
   }
 }
