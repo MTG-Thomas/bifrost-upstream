@@ -1,9 +1,5 @@
-import type { UseQueryResult } from "@tanstack/react-query";
 /**
  * Reports API service using openapi-react-query pattern
- *
- * NOTE: These endpoints are implemented in the backend but not yet in the OpenAPI spec.
- * Run `npm run generate:types` after the next OpenAPI spec update to use typed endpoints.
  *
  * Organization filtering is handled via the `scope` query parameter:
  * - undefined/omit: Return data for all organizations
@@ -12,66 +8,14 @@ import type { UseQueryResult } from "@tanstack/react-query";
  */
 
 import { $api } from "@/lib/api-client";
+import type { components } from "@/lib/v1";
 
-// Type definitions matching backend API contracts
-export interface ROISummary {
-	start_date: string;
-	end_date: string;
-	total_executions: number;
-	successful_executions: number;
-	total_time_saved: number; // in minutes
-	total_value: number;
-	time_saved_unit: string;
-	value_unit: string;
-}
-
-export interface WorkflowROI {
-	workflow_id: string;
-	workflow_name: string;
-	execution_count: number;
-	success_count: number;
-	time_saved_per_execution: number;
-	value_per_execution: number;
-	total_time_saved: number;
-	total_value: number;
-}
-
-export interface ROIByWorkflow {
-	workflows: WorkflowROI[];
-	total_workflows: number;
-	time_saved_unit: string;
-	value_unit: string;
-}
-
-export interface OrganizationROI {
-	organization_id: string;
-	organization_name: string;
-	execution_count: number;
-	success_count: number;
-	total_time_saved: number;
-	total_value: number;
-}
-
-export interface ROIByOrganization {
-	organizations: OrganizationROI[];
-	time_saved_unit: string;
-	value_unit: string;
-}
-
-export interface ROITrendEntry {
-	period: string;
-	execution_count: number;
-	success_count: number;
-	time_saved: number;
-	value: number;
-}
-
-export interface ROITrends {
-	entries: ROITrendEntry[];
-	granularity: string;
-	time_saved_unit: string;
-	value_unit: string;
-}
+export type ROISummary = components["schemas"]["ROISummaryResponse"];
+export type WorkflowROI = components["schemas"]["WorkflowROIEntry"];
+export type ROIByWorkflow = components["schemas"]["ROIByWorkflowResponse"];
+export type ROIByOrganization =
+	components["schemas"]["ROIByOrganizationResponse"];
+export type ROITrends = components["schemas"]["ROITrendsResponse"];
 
 /**
  * Hook to fetch ROI summary for a date range.
@@ -98,10 +42,7 @@ export function useROISummary(
 						: {}),
 			},
 		},
-	}) as Pick<
-		UseQueryResult<ROISummary, unknown>,
-		"data" | "isLoading" | "error" | "refetch" | "isFetching"
-	>;
+	});
 }
 
 /**
@@ -128,10 +69,7 @@ export function useROIByWorkflow(
 						: {}),
 			},
 		},
-	}) as Pick<
-		UseQueryResult<ROIByWorkflow, unknown>,
-		"data" | "isLoading" | "error" | "refetch" | "isFetching"
-	>;
+	});
 }
 
 /**
@@ -146,10 +84,7 @@ export function useROIByOrganization(startDate: string, endDate: string) {
 				end_date: endDate,
 			},
 		},
-	}) as Pick<
-		UseQueryResult<ROIByOrganization, unknown>,
-		"data" | "isLoading" | "error" | "refetch" | "isFetching"
-	>;
+	});
 }
 
 /**
@@ -179,8 +114,5 @@ export function useROITrends(
 						: {}),
 			},
 		},
-	}) as Pick<
-		UseQueryResult<ROITrends, unknown>,
-		"data" | "isLoading" | "error" | "refetch" | "isFetching"
-	>;
+	});
 }
