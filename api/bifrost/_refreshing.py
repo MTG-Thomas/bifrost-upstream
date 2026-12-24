@@ -79,6 +79,18 @@ def _bearer(request: httpx.Request) -> str | None:
     return authorization[7:] if authorization.lower().startswith("bearer ") else None
 
 
+class _ApiCookies(httpx.Cookies):
+    """A cookie jar that skips responses setting no cookie, as the API's do.
+
+    HTTPX hands every response to ``http.cookiejar``, which first copies all
+    its headers into an email message, on each request, to find none to keep.
+    """
+
+    def extract_cookies(self, response: httpx.Response) -> None:
+        if "set-cookie" in response.headers or "set-cookie2" in response.headers:
+            super().extract_cookies(response)
+
+
 AsyncRefresh = Callable[[str | None], Awaitable[str | None]]
 SyncRefresh = Callable[[str | None], str | None]
 
@@ -94,6 +106,7 @@ class RefreshingAsyncClient(httpx.AsyncClient):
     def __init__(self, *args: Any, refresh: AsyncRefresh, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._refresh = refresh
+        self._cookies = _ApiCookies(self._cookies)
 
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         response = await super().send(request, **kwargs)
@@ -114,6 +127,7 @@ class RefreshingClient(httpx.Client):
     def __init__(self, *args: Any, refresh: SyncRefresh, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._refresh = refresh
+        self._cookies = _ApiCookies(self._cookies)
 
     def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         response = super().send(request, **kwargs)

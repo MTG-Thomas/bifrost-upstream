@@ -1,0 +1,12 @@
+{
+  "key": "pr:124",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Fixes the local gate scripts on this fork. Nothing in the product changes.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/124"
+    ]
+  }
+}

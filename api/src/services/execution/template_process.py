@@ -484,6 +484,9 @@ def _load_workflow_runtime(pipe: Connection) -> dict[str, Any] | None:
     # SDK calls run under execution tracing; rebuilding models/client code in
     # every child adds avoidable latency. Share these common runtime modules,
     # while leaving database and object-storage implementations out entirely.
+    # The second group is the child's own run, log and result code, and what the
+    # first async request and host name lookup import. It brings in the Redis
+    # client library but opens nothing and starts no thread.
     for module in (
         "bifrost.client",
         "bifrost.models",
@@ -493,8 +496,22 @@ def _load_workflow_runtime(pipe: Connection) -> dict[str, Any] | None:
         "src.sdk.context",
         "src.services.execution.engine",
         "src.services.execution.worker",
+        "concurrent.futures.thread",
+        "anyio._backends._asyncio",
+        "bifrost._logging",
+        "src.core.cache.data_provider_cache",
+        "src.services.execution.simple_worker",
     ):
         importlib.import_module(module)
+
+    from bifrost._tls import prepare_context_for_children
+
+    # This process is single-threaded and makes no TLS connection. An unusable
+    # SSL_CERT_FILE fails the runs that need it, not the template.
+    try:
+        prepare_context_for_children()
+    except OSError as e:
+        logger.warning(f"SDK TLS context not prepared, runs will load it themselves: {e}")
 
     # Platform priming must finish before the virtual finder is activated.
     # Forked children inherit the hook and provide the execution-scoped module

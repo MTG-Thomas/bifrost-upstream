@@ -9,20 +9,21 @@ for HTTP headers, f-strings, concatenation, etc. Only masks in:
 Note: json.dumps bypasses __str__ for str subclasses (uses C-level buffer).
 Secret protection in JSON serialization is handled by:
 - redact_secrets() — deep scrub before persistence
-- remove_circular_refs() in engine.py — converts SecretString to [REDACTED]
+- _json_safe() in engine.py — converts SecretString to [REDACTED]
 """
 
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
+
+from pydantic import BaseModel
 
 from bifrost.secret_string import REDACTED, SecretString
 
-logger = logging.getLogger(__name__)
-
 _MIN_SECRET_LENGTH = 4
+# Exact types that hold no text and pass through redaction unchanged.
+_TEXTLESS_TYPES = frozenset((int, float, bool, type(None)))
 
 
 def redact_secrets(obj: Any, secret_values: set[str]) -> Any:
@@ -43,26 +44,40 @@ def redact_secrets(obj: Any, secret_values: set[str]) -> Any:
     if not effective_secrets:
         return obj
 
-    return _redact_recursive(obj, effective_secrets)
+    return _redact_recursive(obj, effective_secrets, min(map(len, effective_secrets)))
 
 
 def redact_stream_text(text: str, secret_values: set[str]) -> str:
     """Scrub plain text and the escaped representations printed by containers."""
-    spellings = {
-        escaped
-        for secret in secret_values
-        for escaped in (
-            json.dumps(secret)[1:-1],
-            json.dumps(secret, ensure_ascii=False)[1:-1],
-            repr(secret)[1:-1],
-        )
-    }
+    spellings = {spelling for secret in secret_values for spelling in _spellings(secret)}
     return _redact_text(
-        text, tuple(secret for secret in secret_values | spellings if len(secret) >= _MIN_SECRET_LENGTH),
+        text, tuple(spelling for spelling in spellings if len(spelling) >= _MIN_SECRET_LENGTH),
+    )
+
+
+def _spellings(secret: str) -> tuple[str, ...]:
+    """The secret itself and how JSON and ``repr`` print it inside a container."""
+    if (
+        secret.isascii() and secret.isprintable()
+        and '"' not in secret and "'" not in secret and "\\" not in secret
+    ):
+        # Nothing to escape (every bearer token): all spellings are the secret.
+        return (secret,)
+    return (
+        secret,
+        json.dumps(secret)[1:-1],
+        json.dumps(secret, ensure_ascii=False)[1:-1],
+        repr(secret)[1:-1],
     )
 
 
 def _redact_text(value: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        if secret in value:
+            break
+    else:
+        return value
+
     # Locate matches in the original text so masking one never hides another.
     spans: list[tuple[int, int]] = []
     for secret in secrets:
@@ -75,9 +90,6 @@ def _redact_text(value: str, secrets: tuple[str, ...]) -> str:
                 following = value.find(secret, following + 1)
             spans.append((start, end))
             start = following
-
-    if not spans:
-        return value
 
     spans.sort()
     active_start, active_end = spans[0]
@@ -92,7 +104,12 @@ def _redact_text(value: str, secrets: tuple[str, ...]) -> str:
     return "".join(pieces)
 
 
-def _redact_recursive(obj: Any, secrets: tuple[str, ...]) -> Any:
+def _redact_recursive(obj: Any, secrets: tuple[str, ...], shortest: int) -> Any:
+    """Copy ``obj`` with secrets masked; ``shortest`` is the least secret length.
+
+    Results reach tens of thousands of nodes, nearly all of them plain numbers
+    and strings, so those are settled by exact type and length without a call.
+    """
     if isinstance(obj, SecretString):
         return REDACTED
     if isinstance(obj, str):
@@ -104,26 +121,32 @@ def _redact_recursive(obj: Any, secrets: tuple[str, ...]) -> Any:
         redacted = {}
         key_index = 0
         for key, value in obj.items():
-            if isinstance(key, str) and _redact_recursive(key, secrets) != key:
+            if (
+                (type(key) is not str or len(key) >= shortest)
+                and isinstance(key, str)
+                and _redact_recursive(key, secrets, shortest) != key
+            ):
                 key_index += 1
                 key = f"[REDACTED_KEY_{key_index}]"
                 while key in obj:
                     key_index += 1
                     key = f"[REDACTED_KEY_{key_index}]"
-            redacted[key] = _redact_recursive(value, secrets)
+            kind = type(value)
+            if kind in _TEXTLESS_TYPES or (kind is str and len(value) < shortest):
+                redacted[key] = value
+            else:
+                redacted[key] = _redact_recursive(value, secrets, shortest)
         return redacted
     if isinstance(obj, (list, tuple)):
-        redacted = [_redact_recursive(item, secrets) for item in obj]
+        redacted = [
+            item if type(item) in _TEXTLESS_TYPES else _redact_recursive(item, secrets, shortest)
+            for item in obj
+        ]
         return redacted if isinstance(obj, list) else tuple(redacted)
     if isinstance(obj, set):
-        return {_redact_recursive(item, secrets) for item in obj}
+        return {_redact_recursive(item, secrets, shortest) for item in obj}
     # Handle Pydantic models — convert to dict and recurse
-    try:
-        from pydantic import BaseModel
-        if isinstance(obj, BaseModel):
-            return _redact_recursive(obj.model_dump(), secrets)
-    except ImportError as e:
-        # Pydantic is a hard dep but guard for unusual envs (e.g. minimal CLI bundles)
-        logger.debug(f"pydantic unavailable for redact recursion: {e}")
-    # int, float, bool, None — pass through
+    if isinstance(obj, BaseModel):
+        return _redact_recursive(obj.model_dump(), secrets, shortest)
+    # int, float, bool, None and other objects pass through
     return obj
