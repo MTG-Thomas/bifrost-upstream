@@ -25,7 +25,7 @@ def test_every_observed_surface_is_classified_with_a_reason() -> None:
         "cli": 217,  # Includes git connections save-app.
         "manifest": 16,
         "mcp": 110,  # Includes connection field tools.
-        "rest": 849,  # Includes GitHub App saving and installation settings.
+        "rest": 820,  # Includes GitHub App saving and installation settings.
         "sdk": 22,  # The app SDK uses both GET and POST for tables.count().
     }
     for surface, rows in inventory["uncataloged"].items():

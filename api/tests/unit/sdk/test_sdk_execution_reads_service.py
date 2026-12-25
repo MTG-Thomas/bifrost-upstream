@@ -831,7 +831,7 @@ def test_shared_service_has_no_transport_imports():
     import ast
     from pathlib import Path
 
-    import shared.sdk_execution_reads as service
+    from shared import sdk_execution_reads as service
 
     tree = ast.parse(Path(service.__file__).read_text())
     imported = set()

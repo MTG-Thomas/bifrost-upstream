@@ -1,10 +1,10 @@
-import { DocsIndexResults, AppDepScanResults, type DocsIndexResponse, type AppDependencyScanResponse } from "./maintenance/MaintenanceResults";
+import { AppDepScanResults, type AppDependencyScanResponse } from "./maintenance/MaintenanceResults";
 import { MaintenanceActionRow, type MaintenanceOutcome } from "./maintenance/MaintenanceActionRow";
 /**
  * Workspace Maintenance Settings
  *
  * Platform admin page for managing workspace maintenance operations.
- * Provides tools for documentation indexing and app dependency scanning.
+ * Provides tools for app dependency scanning and repository reimport.
  */
 
 import { useState, useEffect, useRef } from "react";
@@ -19,7 +19,6 @@ import { Button } from "@/components/ui/button";
 import {
 	Loader2,
 	Settings2,
-	Database,
 	AppWindow,
 	Download,
 	Upload,
@@ -30,12 +29,27 @@ import { toast } from "sonner";
 import { authFetch } from "@/lib/api-client";
 import { exportAll } from "@/services/exportImport";
 import { ImportDialog } from "@/components/ImportDialog";
+import type { components } from "@/lib/v1";
 import { ArtifactRetentionSettings } from "@/pages/settings/ArtifactRetentionSettings";
 import { AppSdkUpgradeSettings } from "@/pages/settings/AppSdkUpgradeSettings";
 import { AuditRetentionSettings } from "@/pages/settings/AuditRetentionSettings";
 import { RunRetentionSettings } from "@/pages/settings/RunRetentionSettings";
 
-type ScanResultType = "none" | "docs" | "app-deps";
+/** Start a maintenance action, or throw the server's reason for refusing. */
+async function postAction<T>(
+	path: string,
+	signal?: AbortSignal,
+): Promise<T> {
+	const response = await authFetch(path, {
+		method: "POST",
+		...(signal && { signal }),
+	});
+	if (!response.ok) {
+		const errorData = await response.json().catch(() => ({}));
+		throw new Error(errorData.detail || "Unknown error");
+	}
+	return response.json();
+}
 
 export function Maintenance() {
 	const reimportController = useRef<AbortController | null>(null);
@@ -47,9 +61,6 @@ export function Maintenance() {
 	const [actionQueue, setActionQueue] = useState<string[]>([]);
 
 	// Results
-	const [lastScanType, setLastScanType] = useState<ScanResultType>("none");
-	const [docsIndexResult, setDocsIndexResult] =
-		useState<DocsIndexResponse | null>(null);
 	const [appDepScanResult, setAppDepScanResult] =
 		useState<AppDependencyScanResponse | null>(null);
 
@@ -63,74 +74,16 @@ export function Maintenance() {
 		setRunningAction(null);
 	};
 
-	const handleDocsIndex = async () => {
-		setRunningAction("docs");
-		let outcome: MaintenanceOutcome = "failed";
-
-		try {
-			const response = await authFetch("/api/maintenance/index-docs", {
-				method: "POST",
-			});
-
-			if (!response.ok) {
-				const errorData = await response.json().catch(() => ({}));
-				toast.error("Documentation indexing failed", {
-					description: errorData.detail || "Unknown error",
-				});
-				return;
-			}
-
-			const data: DocsIndexResponse = await response.json();
-			outcome = data.status === "complete" ? "complete" : data.status === "skipped" ? "skipped" : "failed";
-			setDocsIndexResult(data);
-			setLastScanType("docs");
-
-			if (data.status === "complete") {
-				toast.success("Documentation indexed successfully", {
-					description: data.message,
-				});
-			} else if (data.status === "skipped") {
-				toast.info("Documentation indexing skipped", {
-					description: data.message,
-				});
-			} else {
-				toast.error("Documentation indexing failed", {
-					description: data.message || "Unknown error",
-				});
-			}
-		} catch (err) {
-			toast.error("Documentation indexing failed", {
-				description:
-					err instanceof Error
-						? err.message
-						: "Unknown error occurred",
-			});
-		} finally {
-			finishAction("docs", outcome);
-		}
-	};
-
 	const handleAppDepScan = async () => {
 		setRunningAction("app-deps");
 		let outcome: MaintenanceOutcome = "failed";
 
 		try {
-			const response = await authFetch("/api/maintenance/scan-app-dependencies", {
-				method: "POST",
-			});
-
-			if (!response.ok) {
-				const errorData = await response.json().catch(() => ({}));
-				toast.error("App dependency scan failed", {
-					description: errorData.detail || "Unknown error",
-				});
-				return;
-			}
-
-			const data: AppDependencyScanResponse = await response.json();
+			const data = await postAction<AppDependencyScanResponse>(
+				"/api/maintenance/scan-app-dependencies",
+			);
 			outcome = "complete";
 			setAppDepScanResult(data);
-			setLastScanType("app-deps");
 
 			if (data.issues_found === 0) {
 				toast.success("Dependencies rebuilt successfully", {
@@ -161,21 +114,9 @@ export function Maintenance() {
 		let outcome: MaintenanceOutcome = "failed";
 
 		try {
-			const response = await authFetch("/api/maintenance/reimport", {
-				method: "POST",
-				signal,
-			});
-
-			if (!response.ok) {
-				const errorData = await response.json().catch(() => ({}));
-				if (signal.aborted) return;
-				toast.error("Reimport failed", {
-					description: errorData.detail || "Unknown error",
-				});
-				return;
-			}
-
-			const { job_id } = await response.json();
+			const { job_id } = await postAction<
+				components["schemas"]["ReimportJobResponse"]
+			>("/api/maintenance/reimport", signal);
 			if (signal.aborted) return;
 			toast.info("Reimport started", {
 				description: "Re-importing entities from repository...",
@@ -273,7 +214,6 @@ export function Maintenance() {
 			setActionQueue(rest);
 
 			const handlers: Record<string, () => Promise<void>> = {
-				docs: handleDocsIndex,
 				"app-deps": handleAppDepScan,
 				reimport: handleReimport,
 			};
@@ -287,18 +227,12 @@ export function Maintenance() {
 	const handleRunSelected = () => {
 		if (selectedActions.size === 0 || isAnyRunning) return;
 		setActionOutcomes({});
-		const order = ["docs", "app-deps", "reimport"];
+		const order = ["app-deps", "reimport"];
 		const queue = order.filter((id) => selectedActions.has(id));
 		setActionQueue(queue);
 	};
 
 	const actions = [
-		{
-			id: "docs",
-			icon: Database,
-			label: "Index Documents",
-			description: "Index platform docs into knowledge store",
-		},
 		{
 			id: "app-deps",
 			icon: AppWindow,
@@ -397,15 +331,13 @@ export function Maintenance() {
 					</CardDescription>
 				</CardHeader>
 				<CardContent>
-					{lastScanType === "none" ? (
+					{appDepScanResult ? (
+						<AppDepScanResults result={appDepScanResult} />
+					) : (
 						<div className="flex items-center justify-center py-8 text-muted-foreground">
 							<p>No scan results yet. Run a scan above.</p>
 						</div>
-					) : lastScanType === "docs" && docsIndexResult ? (
-						<DocsIndexResults result={docsIndexResult} />
-					) : lastScanType === "app-deps" && appDepScanResult ? (
-						<AppDepScanResults result={appDepScanResult} />
-					) : null}
+					)}
 				</CardContent>
 			</Card>
 

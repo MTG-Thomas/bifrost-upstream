@@ -13,7 +13,7 @@ from src.models.orm.agent_runs import AgentRun, LIVE_AGENT_RUN_STATUSES
 from src.models.orm.executions import Execution
 from src.models.orm.platform_jobs import PlatformJob
 from src.models.orm.scheduler_diagnostics import SchedulerReplica
-from src.models.orm.services import ServiceAttempt, _SERVICE_LIVE_STATES
+from src.models.orm.services import ServiceAttempt, SERVICE_LIVE_STATES
 from src.models.orm.work_dispatches import WorkDispatch
 
 _STATE_ID = UUID("12ae6f0e-3375-49b3-afde-5b501c4c065f")
@@ -93,7 +93,7 @@ async def transition(db: AsyncSession, *, resume: UUID | None = None) -> Instanc
         # Supervisors already honor requested stops without changing desired state.
         await db.execute(
             update(ServiceAttempt)
-            .where(ServiceAttempt.state.in_(_SERVICE_LIVE_STATES), ServiceAttempt.stop_requested_at.is_(None))
+            .where(ServiceAttempt.state.in_(SERVICE_LIVE_STATES), ServiceAttempt.stop_requested_at.is_(None))
             .values(stop_requested_at=func.clock_timestamp())
         )
     else:
@@ -139,7 +139,7 @@ async def status(db: AsyncSession) -> InstanceDrainStatus:
             PlatformJob.status.in_(("running", "cancel_requested")),
         ).scalar_subquery(),
         select(func.count()).select_from(ServiceAttempt).where(
-            ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+            ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
         ).scalar_subquery(),
         select(func.count()).select_from(replicas).scalar_subquery(),
         select(func.count()).select_from(replicas).where(

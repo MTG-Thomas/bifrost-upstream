@@ -18,7 +18,7 @@ from src.models.contracts.authz import LegacyCredentialStatus, LegacyLauncher, L
 from src.models.enums import LIVE_EXECUTION_STATUSES
 from src.models.orm.execution_workers import ExecutionWorker
 from src.models.orm.executions import Execution
-from src.models.orm.services import _SERVICE_LIVE_STATES, ServiceAttempt
+from src.models.orm.services import SERVICE_LIVE_STATES, ServiceAttempt
 from src.services.authorization.tokens import CLAIMS_CREDENTIAL_PROTOCOL
 
 
@@ -41,7 +41,7 @@ async def legacy_credential_status(db: AsyncSession) -> LegacyCredentialStatus:
         await db.execute(
             select(ServiceAttempt.id, ServiceAttempt.service_id, ServiceAttempt.state, ServiceAttempt.started_at)
             .where(
-                ServiceAttempt.state.in_(_SERVICE_LIVE_STATES),
+                ServiceAttempt.state.in_(SERVICE_LIVE_STATES),
                 ServiceAttempt.lease_expires_at > func.now(),
                 ServiceAttempt.credential_version.is_(None),
             )

@@ -12,7 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.app_sdk_upgrade_settings import AppSdkUpgradeSettingsService
@@ -29,8 +29,6 @@ from src.jobs.platform.system_maintenance import (
 )
 from src.models import (
     CleanupOrphanedResponse,
-    DocsIndexResponse,
-    MaintenanceStatus,
     OrphanedEntity,
     PreflightIssueResponse,
     PreflightResponse,
@@ -471,126 +469,6 @@ async def download_run_payloads(
     )
 
 
-@router.get(
-    "/status",
-    response_model=MaintenanceStatus,
-    summary="Get maintenance status",
-    description="Get current workspace maintenance status (Platform admin only)",
-)
-async def get_maintenance_status(
-    ctx: Context,
-    user: CurrentActiveUser,
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> MaintenanceStatus:
-    """
-    Get the current maintenance status of the workspace.
-
-    Returns:
-        - total_files: Total number of Python files in file_index
-        - last_reindex: Timestamp of last reindex (not tracked currently)
-    """
-    try:
-        result = await db.execute(
-            select(func.count()).select_from(FileIndex).where(
-                FileIndex.path.endswith(".py"),
-                ~FileIndex.path.endswith("/"),
-            )
-        )
-        total_files = result.scalar() or 0
-
-        return MaintenanceStatus(
-            total_files=total_files,
-            last_reindex=None,
-        )
-
-    except Exception as e:
-        logger.exception(f"Error getting maintenance status: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get maintenance status",
-        )
-
-
-@router.post(
-    "/index-docs",
-    response_model=DocsIndexResponse,
-    summary="Index platform documentation",
-    description="Manually trigger indexing of Bifrost platform documentation into the knowledge store (Platform admin only)",
-)
-async def index_documentation(
-    ctx: Context,
-    user: CurrentActiveUser,
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> DocsIndexResponse:
-    """
-    Manually index platform documentation into the knowledge store.
-
-    This indexes all .txt files from the bundled documentation into embeddings
-    for use by the Coding Assistant. Uses content hashing to avoid re-indexing
-    unchanged files.
-
-    Requires:
-        - Platform admin access
-        - Embeddings to be configured (OpenAI API key)
-
-    Returns:
-        DocsIndexResponse with indexing statistics
-    """
-    import time
-
-    from src.services.docs_indexer import index_platform_docs
-
-    start_time = time.time()
-
-    try:
-        result = await index_platform_docs()
-        duration_ms = int((time.time() - start_time) * 1000)
-
-        if result["status"] == "skipped":
-            return DocsIndexResponse(
-                status="skipped",
-                files_indexed=0,
-                files_unchanged=0,
-                files_deleted=0,
-                duration_ms=duration_ms,
-                message=result.get("reason", "Indexing skipped"),
-            )
-
-        if result["status"] == "complete":
-            indexed = result.get("indexed", 0)
-            skipped = result.get("skipped", 0)
-            deleted = result.get("deleted", 0)
-
-            parts = [f"Indexed {indexed} files"]
-            if skipped > 0:
-                parts.append(f"{skipped} unchanged")
-            if deleted > 0:
-                parts.append(f"{deleted} orphaned removed")
-            message = ", ".join(parts)
-
-            return DocsIndexResponse(
-                status="complete",
-                files_indexed=indexed,
-                files_unchanged=skipped,
-                files_deleted=deleted,
-                duration_ms=duration_ms,
-                message=message,
-            )
-
-        return DocsIndexResponse(
-            status="failed",
-            duration_ms=duration_ms,
-            message=f"Unexpected result: {result}",
-        )
-
-    except Exception as e:
-        logger.exception(f"Error indexing documentation: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to index documentation: {str(e)}",
-        )
-
-
 @router.post(
     "/reimport",
     response_model=ReimportJobResponse,
@@ -611,7 +489,6 @@ async def reimport_from_repo(
         WORKSPACE_REIMPORT_DEFINITION,
         WorkspaceReimportPayload,
     )
-    from src.services.platform_jobs import enqueue_platform_job, publish_platform_job_update
 
     job, _ = await enqueue_platform_job(
         ctx.db,
@@ -899,7 +776,6 @@ async def run_preflight(
 
     from src.services.file_storage import FileStorageService
 
-    issues: list[PreflightIssueResponse] = []
     warnings: list[PreflightIssueResponse] = []
 
     service = FileStorageService(db)
@@ -939,8 +815,7 @@ async def run_preflight(
         # tree across the inner `await db.execute(...)` which kept it alive
         # for the full DB round trip per decorator.
         try:
-            content_result = await service.read_file(py_file.path)
-            content = content_result[0] if isinstance(content_result, tuple) else content_result
+            content, _ = await service.read_file(py_file.path)
             content_str = content.decode("utf-8", errors="replace")
             tree = ast.parse(content_str, filename=py_file.path)
         except Exception:
@@ -989,5 +864,4 @@ async def run_preflight(
                     )
                 )
 
-    valid = len(issues) == 0
-    return PreflightResponse(valid=valid, issues=issues, warnings=warnings)
+    return PreflightResponse(valid=True, issues=[], warnings=warnings)

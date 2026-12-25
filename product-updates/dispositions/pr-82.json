@@ -1,0 +1,12 @@
+{
+  "key": "pr:82",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Removes client modules and packages that nothing imports. No rendered page, setting or API changes.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/82"
+    ]
+  }
+}

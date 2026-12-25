@@ -2037,7 +2037,6 @@ _ELEVATED_SITES: dict[str, tuple[int, str | tuple[str, ...]]] = {
     "src.services.authorization.tokens.parse_human_claims": (1, "current_role_derivation"),
     "src.services.authorization.tokens.principal_from_claims": (1, "actor_facts"),
     "src.services.chat_runs.create_chat_run": (2, "actor_facts"),
-    "src.services.docs_indexer.index_platform_docs": (2, "internal_authorized_resource"),
     "src.services.embeddings.reindex.run_reindex_for_group": (1, "internal_authorized_resource"),
     "src.services.execution.agent_workflow_tools.execute_agent_workflow_tool": (2, "actor_facts"),
     "src.services.execution.async_executor._pending_run": (1, "actor_facts"),
@@ -2137,7 +2136,6 @@ _FLAG_POLICY_SEEDS: dict[str, str] = {}
 # trusts); workflow code can write Redis today, so each one closes at the
 # cutover.
 _REDIS_AUTHORITY_READS: dict[str, tuple[int, str]] = {
-    "bifrost._logging.append_log_to_stream": (2, "cutover"),
     "bifrost._logging.append_log_to_stream_async": (2, "cutover"),
     "bifrost._logging.read_logs_from_stream": (1, "cutover"),
     "shared.app_frame_signin.consume_app_frame_signin_code": (1, "cutover"),  # One-time browser handoff to a durable human session.
@@ -2151,8 +2149,6 @@ _REDIS_AUTHORITY_READS: dict[str, tuple[int, str]] = {
     "shared.role_cache.get_user_roles": (1, "cutover"),
     "shared.sdk_agent_runs.get_sdk_agent_run": (1, "cutover"),
     "src.core.embed_middleware.embed_session_owns_execution": (1, "cutover"),
-    "src.core.locks.DistributedLockService.extend_lock": (1, "cutover"),
-    "src.core.locks.DistributedLockService.release_lock": (1, "cutover"),
     "src.core.module_cache.get_module": (2, "cutover"),  # Source read and generation-fenced refill.
     "src.core.module_cache.get_module_resolution_generation": (1, "cutover"),
     "src.core.module_cache.read_module_resolution": (2, "cutover"),  # Generation, then the metadata it guards.
@@ -2169,7 +2165,6 @@ _REDIS_AUTHORITY_READS: dict[str, tuple[int, str]] = {
     "src.repositories.organizations.OrganizationRepository._get_from_cache": (1, "cutover"),
     "src.routers.auth.exchange_device_token": (1, "cutover"),
     "src.routers.oauth_sso.oauth_callback": (1, "cutover"),
-    "src.services.app_storage.AppStorageService.get_render_cache": (1, "cutover"),
     "src.services.execution.agent_run_service.wait_for_agent_run_result": (1, "cutover"),
     "src.services.execution.solution_invocation._get_grant": (1, "cutover"),  # Signed, call-bound grant with live principal revalidation.
     "src.services.github_sync.GitHubSyncService.load_connect_preview": (1, "cutover"),
@@ -2208,7 +2203,6 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
     "src.core.cache.keys.config_hash_key_versioned": (
         2, "Global and organization cache invalidation generations; does not grant access or select a principal.",
     ),
-    "src.core.locks.DistributedLockService.get_lock_info": (1, "Lock diagnostics."),
     "src.core.module_cache.clear_module_cache": (1, "Lists cached module keys to delete them."),
     "src.core.pubsub.publish_chat_run_event": (
         1, "Returns a sequence for a chat event; subscriber authorization is checked separately.",
@@ -2217,7 +2211,6 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
         1,
         "Replays a chat run's events to a subscriber authorized for the run.",
     ),
-    "src.core.rate_limit.RateLimiter.get_remaining": (1, "Rate-limit counter."),
     "src.core.redis_client.RedisClient.check_agent_run_cancel_flag": (1, "Cancel flag; only stops a run."),
     "src.core.redis_client.RedisClient.get": (
         1,
@@ -2251,11 +2244,8 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
     "src.routers.health.check_redis": (1, "Health probe."),
     "src.routers.jobs.get_job_status": (2, "Status of a job the caller started."),
     "src.routers.packages.get_packages_from_workers": (1, "Installed packages reported by workers."),
-    "src.routers.platform.workers.get_pool": (3, "Worker pool diagnostics."),
-    "src.routers.platform.workers.get_pool_stats": (1, "Worker pool diagnostics."),
     "src.routers.platform.workers.list_pools": (2, "Worker pool diagnostics."),
     "src.routers.platform.workers.recycle_all_processes": (2, "Checks a pool exists before asking it to recycle."),
-    "src.routers.platform.workers.recycle_process": (1, "Checks a pool exists before asking it to recycle."),
     "src.services.access_check_writer._Writer._claim": (
         1, "Atomic marker claim: whether a decision is held, complete, or available for this report-only write.",
     ),
@@ -2270,8 +2260,6 @@ _REDIS_PLAIN_READS: dict[str, tuple[int, str]] = {
     ),
     "src.services.ai_usage_service._notify_missing_pricing": (1, "Notification de-duplication marker."),
     "src.services.ai_usage_service.get_cached_pricing": (1, "Model pricing cache."),
-    "src.services.ai_usage_service.get_usage_totals": (1, "AI usage totals cache."),
-    "src.services.ai_usage_service.get_used_models": (1, "Models seen in usage."),
     "src.services.embeddings.reindex.is_cancelled": (1, "Cancel flag; only stops a reindex."),
     "src.services.execution.autonomous_agent_executor.AutonomousAgentExecutor._check_cancelled": (
         1,
@@ -2528,10 +2516,6 @@ class TestEveryPowerIsNoted:
 
         by_key = {entry.key: entry for entry in ACCESS_LIST}
         app_routes = {
-            ("GET", "/api/applications/{app_id}/render"): (
-                app_code_files.render_app,
-                "apps.readbasic",
-            ),
             ("GET", "/api/applications/{app_id}/bundle-manifest"): (
                 app_code_files.get_bundle_manifest,
                 "apps.readbasic",
@@ -3053,12 +3037,6 @@ class TestScannerReviewFindings:
             assert _is_redis_type(annotation(text)), text
         for text in ("dict[str, Redis]", "list[Redis]", "Optional[list[Redis]]", "Final[list[Redis]]", "RedisSettings"):
             assert not _is_redis_type(annotation(text)), text
-
-    def test_lock_owner_reads_are_authority(self) -> None:
-        # The stored owner is compared with the requester before the lock is
-        # extended or released: a write to it hands the lock to someone else.
-        for qualname in ("extend_lock", "release_lock"):
-            assert f"src.core.locks.DistributedLockService.{qualname}" in _REDIS_AUTHORITY_READS
 
     def test_constructions_through_an_import_alias_or_module_are_found(self) -> None:
         principal = next(entry for entry in _source_modules() if entry[0] == "src.core.principal")

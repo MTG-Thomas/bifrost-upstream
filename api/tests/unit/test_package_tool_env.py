@@ -77,6 +77,7 @@ def _credential_names() -> list[str]:
         "RABBITMQ_DEFAULT_USER",
         "RABBITMQ_DEFAULT_PASS",
         "NB_SETUP_KEY",
+        "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "GITHUB_TOKEN",
         "NODE_AUTH_TOKEN",
@@ -93,7 +94,6 @@ def test_helper_keeps_tool_settings_and_drops_credentials(monkeypatch: pytest.Mo
     assert "BIFROST_SECRET_KEY" in credentials
     assert "BIFROST_DATABASE_URL" in credentials
     assert "BIFROST_S3_SECRET_KEY" in credentials
-    assert "ANTHROPIC_API_KEY" in credentials
 
     monkeypatch.setattr(os, "environ", {**_TOOL_ENV, **{name: "value" for name in credentials}})
 
@@ -248,32 +248,6 @@ async def _consumer_install_requirements(tmp_path: Path, monkeypatch: pytest.Mon
     await PackageInstallConsumer()._pip_install_requirements()
 
 
-async def _manager_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.services.package_manager import WorkspacePackageManager
-
-    await WorkspacePackageManager(tmp_path).list_installed_packages()
-
-
-async def _manager_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.services.package_manager import PackageInfo, WorkspacePackageManager
-
-    manager = WorkspacePackageManager(tmp_path)
-
-    async def get_package_info(package_name: str) -> PackageInfo:
-        return PackageInfo(name=package_name, version="1.0.0", summary="")
-
-    monkeypatch.setattr(manager, "get_package_info", get_package_info)
-    await manager.install_package("requests", append_to_requirements=False)
-
-
-async def _manager_install_requirements(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.services.package_manager import WorkspacePackageManager
-
-    requirements = tmp_path / "requirements.txt"
-    requirements.write_text("requests\n")
-    await WorkspacePackageManager(tmp_path).install_requirements_streaming(requirements)
-
-
 _CALL_SITES: dict[str, tuple[Callable[[Path, pytest.MonkeyPatch], Awaitable[None]], int]] = {
     "simple_worker._pip_install": (_simple_worker_pip_install, 1),
     "requirements_setup_helper._get_installed_packages": (_setup_helper_pip_list, 1),
@@ -285,9 +259,6 @@ _CALL_SITES: dict[str, tuple[Callable[[Path, pytest.MonkeyPatch], Awaitable[None
     "package_install._pip_uninstall": (_consumer_uninstall, 1),
     "package_install._pip_install": (_consumer_install, 1),
     "package_install._pip_install_requirements": (_consumer_install_requirements, 1),
-    "package_manager.list_installed_packages": (_manager_list, 1),
-    "package_manager.install_package": (_manager_install, 2),
-    "package_manager.install_requirements_streaming": (_manager_install_requirements, 1),
 }
 
 

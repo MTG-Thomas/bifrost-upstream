@@ -55,100 +55,36 @@ class TestTablesSDKImports:
         assert BatchDeleteResult is not None
         assert BulkUpsertResult is not None
 
-    def test_table_info_model_fields(self):
-        """Test TableInfo model has expected fields."""
-        from bifrost import TableInfo
 
-        # Create instance to verify fields work
-        table = TableInfo(
-            id="test-id",
-            name="customers",
-            description="Customer data",
-            table_schema={"type": "object"},
-            organization_id="org-123",
-            created_by="test@example.com",
-        )
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_execution", [True, False])
+async def test_document_writes_default_to_the_executing_user(monkeypatch, in_execution):
+    module = importlib.import_module("bifrost.tables")
+    from bifrost import tables
 
-        assert table.id == "test-id"
-        assert table.name == "customers"
-        assert table.description == "Customer data"
-        assert table.table_schema == {"type": "object"}
-        assert table.organization_id == "org-123"
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"inserted": 1, "documents": []}
+    client = MagicMock()
+    client.engine_request = AsyncMock(return_value=response)
+    monkeypatch.setattr(module, "get_client", lambda: client)
+    monkeypatch.setattr(module, "raise_for_status_with_detail", MagicMock())
+    monkeypatch.setattr(module, "resolve_scope", lambda scope: scope)
+    context = MagicMock(user_id=7, solution_id=None) if in_execution else None
+    monkeypatch.setattr(module, "_current_context", lambda: context)
+    document = {"id": "a", "data": {"x": 1}}
 
-    def test_document_data_model_fields(self):
-        """Test DocumentData model has expected fields."""
-        from bifrost import DocumentData
+    await tables.insert_batch("customers", [document])
+    await tables.upsert_batch("customers", [document])
+    await tables.bulk_upsert("customers", [document])
 
-        doc = DocumentData(
-            id="doc-id",
-            table_id="table-id",
-            data={"name": "Acme", "status": "active"},
-            created_at="2024-01-01T00:00:00Z",
-            updated_at="2024-01-01T00:00:00Z",
-        )
-
-        assert doc.id == "doc-id"
-        assert doc.table_id == "table-id"
-        assert doc.data["name"] == "Acme"
-        assert doc.data["status"] == "active"
-
-    def test_document_list_model_fields(self):
-        """Test DocumentList model has expected fields."""
-        from bifrost import DocumentData, DocumentList
-
-        doc = DocumentData(
-            id="doc-id",
-            table_id="table-id",
-            data={"name": "Acme"},
-        )
-
-        doc_list = DocumentList(
-            documents=[doc],
-            total=100,
-            limit=10,
-            offset=0,
-        )
-
-        assert len(doc_list.documents) == 1
-        assert doc_list.total == 100
-        assert doc_list.limit == 10
-        assert doc_list.offset == 0
-
-
-    def test_batch_result_model_fields(self):
-        """Test BatchResult model has expected fields."""
-        from bifrost import BatchResult, DocumentData
-
-        doc = DocumentData(
-            id="doc-id",
-            table_id="table-id",
-            data={"name": "Acme"},
-            created_at="2024-01-01T00:00:00Z",
-            updated_at="2024-01-01T00:00:00Z",
-        )
-
-        result = BatchResult(documents=[doc], count=1)
-
-        assert len(result.documents) == 1
-        assert result.count == 1
-        assert result.documents[0].id == "doc-id"
-
-    def test_batch_delete_result_model_fields(self):
-        """Test BatchDeleteResult model has expected fields."""
-        from bifrost import BatchDeleteResult
-
-        result = BatchDeleteResult(deleted_ids=["id-1", "id-2"], count=2)
-
-        assert result.deleted_ids == ["id-1", "id-2"]
-        assert result.count == 2
-
-    def test_bulk_upsert_result_model_fields(self):
-        """Test BulkUpsertResult model has expected fields."""
-        from bifrost import BulkUpsertResult
-
-        result = BulkUpsertResult(count=3)
-
-        assert result.count == 3
+    sent = [call.kwargs["json"]["documents"][0] for call in client.engine_request.await_args_list]
+    created = {"created_by": "7"} if in_execution else {}
+    updated = {"updated_by": "7"} if in_execution else {}
+    assert sent == [
+        {**document, **created},
+        {**document, **created, **updated},
+        {**document, **created, **updated},
+    ]
 
 
 @pytest.mark.asyncio

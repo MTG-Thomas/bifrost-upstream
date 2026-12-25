@@ -31,12 +31,9 @@ from src.models import OAuthProvider, OAuthToken
 from src.models.orm.integrations import IntegrationMapping
 from src.models.orm.external_mcp import MCPConnection, UserMCPCredential
 from src.models.orm.platform_jobs import PlatformJob
-from src.models.contracts.platform_jobs import PlatformJobAccepted
 from src.jobs.platform.system_maintenance import (
     OAUTH_REFRESH_DEFINITION,
-    OAuthRefreshPayload,
 )
-from src.services.platform_jobs import enqueue_platform_job, publish_platform_job_update
 from src.services.oauth_entity_id import extract_entity_id
 from src.services.oauth_client_metadata import integration_client_id
 from src.services.oauth_provider import (
@@ -633,36 +630,6 @@ async def authorize_connection(
 
 
 @router.post(
-    "/connections/{connection_name}/cancel",
-    response_model=OAuthConnectionDetail,
-    summary="Cancel OAuth authorization",
-    description="Cancel pending OAuth authorization and reset to not_connected",
-)
-async def cancel_authorization(
-    connection_name: str,
-    ctx: Context,
-    user: CurrentActiveUser,
-) -> OAuthConnectionDetail:
-    """Cancel OAuth authorization and reset status."""
-    _, provider, repo = await _connection_for_caller(
-        ctx, user, connection_name, "integrations.readwrite"
-    )
-    await ctx.db.refresh(provider, with_for_update=True)
-    if provider.provider_metadata.get("assertion_source_id"):
-        raise HTTPException(status_code=409, detail="This connection now uses Workload JWT.")
-    await _set_provider_status(
-        ctx.db,
-        provider,
-        "not_connected",
-        "Authorization cancelled",
-    )
-
-    # Refresh provider to get updated data
-    await ctx.db.refresh(provider)
-    return await repo.to_detail(provider)
-
-
-@router.post(
     "/connections/{connection_name}/refresh",
     response_model=RefreshTokenResponse,
     summary="Refresh OAuth token",
@@ -1246,43 +1213,3 @@ async def get_refresh_job_status(
         last_run=last_run,
         next_run=None,  # Could calculate from scheduler if needed
     )
-
-
-@router.post(
-    "/refresh_all",
-    response_model=PlatformJobAccepted,
-    summary="Trigger refresh of all OAuth tokens",
-    description="Manually trigger refresh of all OAuth tokens (Platform admin only)",
-)
-async def trigger_refresh_all(
-    ctx: Context,
-    user: CurrentActiveUser,
-) -> PlatformJobAccepted:
-    """Queue a manual refresh of all OAuth tokens."""
-    caller = await load_caller(ctx.db, user)
-    require_permission(caller, "platform.readwrite", None)
-
-    logger.info("Manually triggering OAuth refresh job", extra={"user_id": ctx.user.user_id})
-
-    job, reused = await enqueue_platform_job(
-        ctx.db,
-        OAUTH_REFRESH_DEFINITION,
-        OAuthRefreshPayload(
-            trigger_type="manual",
-            refresh_threshold_minutes=None,
-        ),
-        dedupe_key="manual",
-        resource_lock_key=OAUTH_REFRESH_DEFINITION.job_type,
-        priority=1000,
-        organization_id=None,
-        requested_by_user_id=user.user_id,
-        requested_by_email=user.email,
-        requested_by_name=user.name or user.email or "Unknown",
-        resource_type="system",
-        resource_id=OAUTH_REFRESH_DEFINITION.job_type,
-        title="Refresh all OAuth tokens",
-        action_url="/diagnostics",
-    )
-    await ctx.db.commit()
-    await publish_platform_job_update(job)
-    return PlatformJobAccepted(job_id=job.id, status=job.status, reused=reused)

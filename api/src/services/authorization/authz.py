@@ -35,7 +35,7 @@ from src.models.orm.authz import AuthzVersion
 from src.models.orm.federated_credentials import FederatedCredential
 from src.models.orm.users import User
 from src.models.orm.executions import Execution
-from src.models.orm.services import _SERVICE_LIVE_STATES, ServiceAttempt
+from src.models.orm.services import SERVICE_LIVE_STATES, ServiceAttempt
 from src.services.authorization.runtime import RuntimeKind
 
 GLOBAL_SUBJECT_KIND = "global"
@@ -192,7 +192,7 @@ def _authority_statement(kind: RuntimeKind) -> Select[Any]:
     elif kind == "service_attempt":
         run = ServiceAttempt.__table__
         live = and_(
-            or_(*(run.c.state == state for state in _SERVICE_LIVE_STATES)),
+            or_(*(run.c.state == state for state in SERVICE_LIVE_STATES)),
             run.c.lease_expires_at > bindparam("now"),
             run.c.service_id == bindparam("service_id"),
         )

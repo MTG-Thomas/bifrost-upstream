@@ -13,7 +13,6 @@ if TYPE_CHECKING:
         DataProviderInputMode,
         IntegrationType,
         RetryPolicy,
-        generate_entity_id,
     )
     from src.models.contracts.ai_models import (  # noqa: F401
         AIConnectionTestResponse,
@@ -33,33 +32,23 @@ if TYPE_CHECKING:
         AIProviderKind,
     )
     from src.models.contracts.organizations import (  # noqa: F401
-        CreateOrganizationRequest,
         OrganizationBase,
         OrganizationCreate,
         OrganizationPublic,
         OrganizationTagsBulkUpdate,
         OrganizationUpdate,
-        UpdateOrganizationRequest,
     )
     from src.models.contracts.users import (  # noqa: F401
         AssignAppsToRoleRequest,
         AssignFormsToRoleRequest,
-        AssignKnowledgeToRoleRequest,
         AssignUsersToRoleRequest,
         AssignWorkflowsToRoleRequest,
-        CreateRoleRequest,
-        CreateUserRequest,
-        GrantPermissionsRequest,
-        KnowledgeAssignmentInput,
-        PermissionsData,
         RoleAppsResponse,
         RoleBase,
         RoleConsumerCounts,
         RolePlacementSummary,
         RoleCreate,
         RoleFormsResponse,
-        RoleKnowledgeEntry,
-        RoleKnowledgeResponse,
         RolePublic,
         RoleUpdate,
         RoleUserSummary,
@@ -68,20 +57,15 @@ if TYPE_CHECKING:
         UnassignAgentsFromRoleRequest,
         UnassignAppsFromRoleRequest,
         UnassignFormsFromRoleRequest,
-        UnassignKnowledgeFromRoleRequest,
         UnassignUsersFromRoleRequest,
         UnassignWorkflowsFromRoleRequest,
-        UpdateRoleRequest,
         BulkUserFailure,
         BulkUserOperation,
         BulkUserResponse,
-        UpdateUserRequest,
         UserBase,
         UserCreate,
         UserFormsResponse,
-        UserPermission,
         UserPublic,
-        UserResponse,
         UserRolesResponse,
         UserUpdate,
     )
@@ -116,7 +100,6 @@ if TYPE_CHECKING:
         PasskeyRegistrationVerifyResponse,
     )
     from src.models.contracts.forms import (  # noqa: F401
-        CreateFormRequest,
         DataProviderInputConfig,
         FormCaptchaChallenge,
         FormCreate,
@@ -124,7 +107,6 @@ if TYPE_CHECKING:
         FormExecutionResponse,
         FormFieldOptionsRequest,
         FormFieldOptionsResponse,
-        FormFieldValidation,
         FormPublicationPublic,
         FormPublicationReview,
         FormPublicationUpdate,
@@ -136,23 +118,14 @@ if TYPE_CHECKING:
         FormSubmissionResponse,
         FormStartupResponse,
         FormUpdate,
-        UpdateFormRequest,
     )
     from src.models.contracts.applications import (  # noqa: F401
-        AppFileCreate,
-        AppFileListResponse,
-        AppFileResponse,
         AppFileUpdate,
         ApplicationCreate,
-        ApplicationDefinition,
-        ApplicationDraftSave,
         ApplicationListResponse,
         ApplicationPublic,
         ApplicationPublishRequest,
-        ApplicationRollbackRequest,
         ApplicationUpdate,
-        VersionHistoryEntry,
-        VersionHistoryResponse,
     )
     from src.models.contracts.platform_jobs import (  # noqa: F401
         PlatformJobAccepted,
@@ -198,11 +171,7 @@ if TYPE_CHECKING:
         AIUsagePublicSimple,
         AIUsageTotalsSimple,
         CleanupTriggeredResponse,
-        ExecutionBase,
-        ExecutionCreate,
         ExecutionLogPublic,
-        ExecutionPublic,
-        ExecutionUpdate,
         ExecutionsListResponse,
         StuckExecutionsResponse,
         WorkflowExecution,
@@ -212,20 +181,9 @@ if TYPE_CHECKING:
     from src.models.contracts.config import (  # noqa: F401
         ConfigBase,
         ConfigCreate,
-        ConfigPublic,
         ConfigResponse,
         ConfigUpdate,
-        IntegrationConfig,
-        SecretBase,
-        SecretCreate,
-        SecretCreateRequest,
-        SecretListResponse,
-        SecretPublic,
-        SecretResponse,
-        SecretUpdate,
-        SecretUpdateRequest,
         SetConfigRequest,
-        SetIntegrationConfigRequest,
         UpdateConfigRequest,
     )
     from src.models.contracts.oauth import (  # noqa: F401
@@ -250,12 +208,9 @@ if TYPE_CHECKING:
     from src.models.contracts.workflows import (  # noqa: F401
         AssignRolesToWorkflowRequest,
         DataProviderMetadata,
-        FormDiscoveryMetadata,
-        MetadataResponse,
         RegisterWorkflowRequest,
         RegisterWorkflowResponse,
         ValidationIssue,
-        WorkflowKey,
         WorkflowKeyCreateRequest,
         WorkflowKeyResponse,
         WorkflowMetadata,
@@ -268,32 +223,15 @@ if TYPE_CHECKING:
         WorkflowUsageStats,
         DeleteWorkflowRequest,
     )
-    from src.models.contracts.data_providers import (  # noqa: F401
-        DataProviderOption,
-        DataProviderRequest,
-        DataProviderResponse,
-    )
     from src.models.contracts.dashboard import (  # noqa: F401
-        DailyMetricsEntry,
-        DailyMetricsResponse,
         DashboardMetricsResponse,
         ExecutionTimeSeriesBucket,
         ExecutionTimeSeriesResponse,
         ROISnapshot,
         ExecutionStats,
-        OrganizationMetricsResponse,
-        OrganizationMetricsSummary,
-        PlatformMetricsResponse,
         RecentFailure,
-        ResourceMetricsEntry,
-        ResourceMetricsResponse,
         WorkflowMetricsResponse,
         WorkflowMetricsSummary,
-    )
-    from src.models.contracts.health import (  # noqa: F401
-        BasicHealthResponse,
-        GeneralHealthResponse,
-        HealthCheck,
     )
     from src.models.contracts.editor import (  # noqa: F401
         AffectedEntity,
@@ -306,19 +244,14 @@ if TYPE_CHECKING:
         FileType,
         FileStatResponse,
         PendingDeactivation,
-        ScriptExecutionRequest,
-        ScriptExecutionResponse,
         SearchRequest,
         SearchSource,
         SearchMatch,
         SearchFileHit,
         SearchResponse,
-        WorkflowDeactivationConflict,
         WorkflowIdConflict,
     )
     from src.models.contracts.files import (  # noqa: F401
-        FilePullRequest,
-        FilePullResponse,
         WatchSessionRequest,
     )
     from src.models.contracts.common import (  # noqa: F401
@@ -338,14 +271,10 @@ if TYPE_CHECKING:
         UploadedFileMetadata,
     )
     from src.models.contracts.scheduling import (  # noqa: F401
-        AsyncExecution,
-        AsyncExecutionStatus,
         CronValidationRequest,
         CronValidationResponse,
     )
     from src.models.contracts.github import (  # noqa: F401
-        CommitAndPushRequest,
-        CommitAndPushResponse,
         CommitHistoryResponse,
         CommitInfo,
         CompatibleReplacement,
@@ -355,19 +284,16 @@ if TYPE_CHECKING:
         CreateRepoResponse,
         DeactivateWorkflowResponse,
         DetectedRepoInfo,
-        FetchFromGitHubResponse,
         FileChange,
         GitFileStatus,
         GitHubBranchInfo,
         GitHubBranchesResponse,
-        GitHubConfigEntity,
         GitHubConfigResponse,
         GitHubRepoInfo,
         GitHubReposResponse,
         GitRefreshStatusResponse,
         OrphanedWorkflowInfo,
         OrphanedWorkflowsResponse,
-        OrphanInfo,
         PreflightIssue,
         PreflightResult,
         RecreateFileResponse,
@@ -377,8 +303,6 @@ if TYPE_CHECKING:
         ReplaceWorkflowResponse,
         ValidateTokenRequest,
         WorkflowReference,
-        WorkspaceAnalysisResponse,
-        GitJobResponse,
         GitOpRequest,
         SyncRequest,
         CommitRequest,
@@ -386,8 +310,6 @@ if TYPE_CHECKING:
         DiffRequest,
         DiscardRequest,
         DiscardResult,
-        ConfirmDeletionsRequest,
-        ConfirmDeletionsResult,
         ChangedFile,
         MergeConflict,
         FetchResult,
@@ -400,7 +322,6 @@ if TYPE_CHECKING:
         SyncResult,
         AbortMergeResult,
         DiffResult,
-        SyncExecuteRequest,
     )
     from src.models.contracts.cli import (  # noqa: F401
         CLIConfigDeleteRequest,
@@ -412,11 +333,6 @@ if TYPE_CHECKING:
         CLIFileListRequest,
         CLIFileReadRequest,
         CLIFileWriteRequest,
-    )
-    from src.models.contracts.sdk import (  # noqa: F401
-        ConfigData,
-        IntegrationData,
-        OAuthCredentials as SDKOAuthCredentials,
     )
     from src.models.contracts.profile import (  # noqa: F401
         PasswordChange,
@@ -450,28 +366,21 @@ if TYPE_CHECKING:
         KubernetesStatus,
     )
     from src.models.contracts.notifications import (  # noqa: F401
-        JobDispatchResponse,
         NotificationCategory,
         NotificationCreate,
         NotificationListResponse,
         NotificationPublic,
         NotificationStatus,
         NotificationUpdate,
-        UploadLockInfo,
     )
     from src.models.contracts.external_mcp import (  # noqa: F401
         MCPServerCreate,
         MCPServerUpdate,
         MCPServerSummary,
         MCPServerPublic,
-        MCPConnectionCreate,
-        MCPConnectionUpdate,
         MCPConnectionSummary,
         MCPConnectionPublic,
-        MCPConnectionToolCreate,
-        MCPConnectionToolUpdate,
         MCPConnectionToolPublic,
-        UserMCPCredentialCreate,
         UserMCPCredentialPublic,
     )
     from src.models.contracts.integrations import (  # noqa: F401
@@ -496,17 +405,8 @@ if TYPE_CHECKING:
         IntegrationTestRequest,
         IntegrationTestResponse,
     )
-    from src.models.contracts.decorators import (  # noqa: F401
-        DecoratorInfo,
-        DecoratorPropertiesResponse,
-        DecoratorType,
-        UpdatePropertiesRequest,
-        UpdatePropertiesResponse,
-    )
     from src.models.contracts.maintenance import (  # noqa: F401
         CleanupOrphanedResponse,
-        DocsIndexResponse,
-        MaintenanceStatus,
         OrphanedEntity,
         PreflightIssueResponse,
         PreflightResponse,
@@ -534,7 +434,6 @@ if TYPE_CHECKING:
         AIUsagePublic,
         AIUsageTotals,
         AIUsageByModel,
-        AIUsageSummaryResponse,
         UsageReportSummary,
         UsageTrend,
         WorkflowUsage,
@@ -564,17 +463,10 @@ if TYPE_CHECKING:
         DependencyAvailabilityResponse,
     )
     from src.models.contracts.platform import (  # noqa: F401
-        PoolDetail,
         PoolsListResponse,
-        PoolStatsResponse,
         PoolSummary,
-        ProcessInfo,
         QueueItem,
         QueueStatusResponse,
-        RecycleProcessRequest,
-        RecycleProcessResponse,
-        StuckHistoryResponse,
-        StuckWorkflowStats,
     )
 
 __all__ = list(CONTRACT_ALL)

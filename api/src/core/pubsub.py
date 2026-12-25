@@ -330,31 +330,6 @@ async def publish_execution_update(
     await manager.broadcast(f"execution:{execution_id}", message)
 
 
-async def publish_execution_log(
-    execution_id: str | UUID,
-    level: str,
-    message: str,
-    data: dict[str, Any] | None = None
-) -> None:
-    """
-    Publish execution log entry (async version).
-
-    Args:
-        execution_id: Execution ID
-        level: Log level (debug, info, warning, error)
-        message: Log message
-        data: Additional log data
-    """
-    log_entry = {
-        "type": "execution_log",
-        "executionId": str(execution_id),
-        "level": level,
-        "message": message,
-        "data": data
-    }
-    await manager.broadcast(f"execution:{execution_id}", log_entry)
-
-
 async def publish_history_update(
     execution_id: str | UUID,
     status: str,
@@ -584,76 +559,12 @@ async def replay_chat_run_events(
     return events
 
 
-async def publish_user_notification(
-    user_id: str | UUID,
-    notification_type: str,
-    title: str,
-    message: str,
-    data: dict[str, Any] | None = None
-) -> None:
-    """
-    Publish user notification.
-
-    Args:
-        user_id: User ID
-        notification_type: Type (info, success, warning, error)
-        title: Notification title
-        message: Notification message
-        data: Additional data
-    """
-    notification = {
-        "type": "notification",
-        "notificationType": notification_type,
-        "title": title,
-        "message": message,
-        **(data or {})
-    }
-    await manager.broadcast(f"user:{user_id}", notification)
-
-
 # =============================================================================
 # App Builder Pub/Sub
 # =============================================================================
 # These functions enable real-time updates for App Builder applications.
 # - Draft mode viewers see changes instantly when MCP/editor makes modifications
 # - Published app users see a "New Version Available" indicator when republished
-
-
-async def publish_app_draft_update(
-    app_id: str,
-    user_id: str,
-    user_name: str,
-    entity_type: str,  # 'page' | 'component' | 'app'
-    entity_id: str,
-    page_id: str | None = None,
-) -> None:
-    """
-    Broadcast draft changes to app:draft:{app_id} channel.
-
-    Notifies draft mode viewers when pages, components, or app settings
-    are modified by MCP tools or the visual editor.
-
-    Args:
-        app_id: Application ID
-        user_id: User who made the change
-        user_name: Display name of the user
-        entity_type: Type of entity changed ('page', 'component', 'app')
-        entity_id: ID of the changed entity
-        page_id: Page ID (for component changes)
-    """
-
-    channel = f"app:draft:{app_id}"
-    message = {
-        "type": "app_draft_update",
-        "appId": app_id,
-        "entityType": entity_type,
-        "entityId": entity_id,
-        "pageId": page_id,
-        "userId": user_id,
-        "userName": user_name,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    await manager.broadcast(channel, message)
 
 
 async def publish_app_code_file_update(
@@ -792,38 +703,6 @@ async def publish_worker_event(event: dict[str, Any]) -> None:
     await manager.broadcast("platform_workers", event)
 
 
-async def publish_pool_config_changed(
-    worker_id: str,
-    old_min: int,
-    old_max: int,
-    new_min: int,
-    new_max: int,
-) -> None:
-    """
-    Publish pool configuration change event to platform_workers channel.
-
-    Sent when min/max workers are updated via API or command.
-
-    Args:
-        worker_id: Worker/pool ID that was reconfigured
-        old_min: Previous minimum workers
-        old_max: Previous maximum workers
-        new_min: New minimum workers
-        new_max: New maximum workers
-    """
-
-    message = {
-        "type": "pool_config_changed",
-        "worker_id": worker_id,
-        "old_min": old_min,
-        "old_max": old_max,
-        "new_min": new_min,
-        "new_max": new_max,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    await manager.broadcast("platform_workers", message)
-
-
 async def publish_pool_scaling(
     worker_id: str,
     action: str,
@@ -848,41 +727,6 @@ async def publish_pool_scaling(
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     await manager.broadcast("platform_workers", message)
-
-
-async def publish_pool_progress(
-    worker_id: str,
-    action: str,
-    current: int,
-    total: int,
-    message: str,
-) -> None:
-    """
-    Publish real-time pool operation progress to platform_workers channel.
-
-    Provides granular progress updates during pool operations like:
-    - Scaling up: "Spawning process 3 of 4..."
-    - Scaling down: "Terminating process 2 of 3..."
-    - Recycling: "Recycling process 1 of 5..."
-
-    Args:
-        worker_id: Worker/pool ID performing the operation
-        action: Operation type ('scale_up', 'scale_down', 'recycle_all')
-        current: Current process number (1-indexed)
-        total: Total processes to be affected
-        message: Human-readable progress message
-    """
-
-    payload = {
-        "type": "pool_progress",
-        "worker_id": worker_id,
-        "action": action,
-        "current": current,
-        "total": total,
-        "message": message,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    await manager.broadcast("platform_workers", payload)
 
 
 # =============================================================================

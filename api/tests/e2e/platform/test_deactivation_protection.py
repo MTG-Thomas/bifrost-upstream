@@ -7,7 +7,6 @@ Tests the API behavior when saving files that would deactivate workflows:
 3. Preserves workflow identity (and execution history) when using replacements
 """
 
-import sys
 from uuid import uuid4
 
 import pytest
@@ -73,28 +72,6 @@ async def register_workflow_in_db(
 
 
 def get_file_storage_service(db_session):
-    """
-    Get a fresh FileStorageService with clean libcst state.
-
-    This function clears the libcst module cache before importing FileStorageService
-    to ensure the libcst parser is not in a corrupted state from previous tests.
-    """
-    # Remove all libcst modules from cache
-    libcst_modules = [k for k in list(sys.modules.keys()) if k.startswith('libcst')]
-    for mod in libcst_modules:
-        del sys.modules[mod]
-
-    # Also remove decorator_property_service to force reimport with fresh libcst
-    service_key = 'src.services.decorator_property_service'
-    if service_key in sys.modules:
-        del sys.modules[service_key]
-
-    # Remove file_storage_service to force reimport with fresh decorator_property_service
-    storage_key = 'src.services.file_storage'
-    if storage_key in sys.modules:
-        del sys.modules[storage_key]
-
-    # Now import FileStorageService fresh
     from src.services.file_storage import FileStorageService
     return FileStorageService(db_session)
 
@@ -317,7 +294,7 @@ class TestDeactivationProtection:
         path = "test_replacements.py"
 
         # Step 1: Save initial two-workflow file
-        result = await storage.write_file(path, TWO_WORKFLOW_CODE.encode("utf-8"), updated_by="test")
+        await storage.write_file(path, TWO_WORKFLOW_CODE.encode("utf-8"), updated_by="test")
         await db_session.commit()
 
         # Register both workflows in DB (auto-discovery removed)
@@ -692,7 +669,7 @@ def test_provider():
     """A test data provider."""
     return []
 '''
-        result = await storage.write_file(path, dp_code.encode("utf-8"), updated_by="test")
+        await storage.write_file(path, dp_code.encode("utf-8"), updated_by="test")
         await db_session.commit()
 
         # Register the data provider in DB (auto-discovery removed)

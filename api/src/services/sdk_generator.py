@@ -12,6 +12,7 @@ Supported auth types:
 - oauth: Uses Bifrost OAuth provider tokens
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -21,11 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-import requests
 import yaml
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from src.core.log_safety import log_safe
+from src.services.oauth_discovery import discovery_client, discovery_request
 
 logger = logging.getLogger(__name__)
 
@@ -102,15 +103,19 @@ def _validate_spec_url(url: str) -> None:
     )
 
 
-def load_spec_from_url(url: str) -> dict:
+async def load_spec_from_url(url: str) -> dict:
     """Load OpenAPI spec from a URL.
 
     Only https URLs that resolve to public addresses are allowed. Redirects
-    are disabled to prevent redirect-to-private bypass.
+    are not followed.
     """
-    _validate_spec_url(url)
-    response = requests.get(url, timeout=30, allow_redirects=False)
-    response.raise_for_status()
+    await asyncio.to_thread(_validate_spec_url, url)
+    async with discovery_client(timeout=30) as client:
+        response = await client.send(
+            await discovery_request(url, accept="application/json, application/yaml, */*;q=0.8")
+        )
+    if not response.is_success:
+        raise ValueError(f"The spec URL returned HTTP {response.status_code}")
 
     content_type = response.headers.get("Content-Type", "")
 
@@ -680,11 +685,11 @@ def generate_sdk(
     models, methods = extract_models_and_methods(spec, class_name)
 
     # Load and render Jinja template.
-    # autoescape=False is intentional: we are generating Python SDK source code,
-    # not HTML — autoescape would mangle quotes/brackets and break the output.
+    # The templates produce Python source, where HTML escaping would break the
+    # output. The pystr filter serializes text instead.
     env = Environment(
         loader=FileSystemLoader(TEMPLATE_DIR),
-        autoescape=False,
+        autoescape=select_autoescape(),
         trim_blocks=True,
         lstrip_blocks=True,
     )
@@ -736,7 +741,7 @@ class SDKGeneratorResult:
         self.schema_count = schema_count
 
 
-def generate_sdk_from_url(
+async def generate_sdk_from_url(
     spec_url: str,
     integration_name: str,
     auth_type: AuthType,
@@ -755,44 +760,8 @@ def generate_sdk_from_url(
         SDKGeneratorResult with generated code and metadata
     """
     logger.info(f"Loading OpenAPI spec from {log_safe(spec_url)}")
-    spec = load_spec_from_url(spec_url)
+    spec = await load_spec_from_url(spec_url)
 
-    return _generate_sdk_result(spec, integration_name, auth_type, module_name)
-
-
-def generate_sdk_from_content(
-    content: str,
-    content_type: str,
-    integration_name: str,
-    auth_type: AuthType,
-    module_name: str | None = None,
-) -> SDKGeneratorResult:
-    """
-    Generate SDK from OpenAPI spec content.
-
-    Args:
-        content: Raw OpenAPI spec content
-        content_type: "json" or "yaml"
-        integration_name: Name of the Bifrost integration
-        auth_type: Authentication type
-        module_name: Optional module name
-
-    Returns:
-        SDKGeneratorResult with generated code and metadata
-    """
-    logger.info("Parsing OpenAPI spec from provided content")
-    spec = load_spec_from_content(content, content_type)
-
-    return _generate_sdk_result(spec, integration_name, auth_type, module_name)
-
-
-def _generate_sdk_result(
-    spec: dict,
-    integration_name: str,
-    auth_type: AuthType,
-    module_name: str | None,
-) -> SDKGeneratorResult:
-    """Internal helper to generate SDK and build result."""
     code, final_module_name = generate_sdk(spec, integration_name, auth_type, module_name)
 
     title = spec.get("info", {}).get("title", "API")

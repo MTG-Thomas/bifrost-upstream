@@ -385,6 +385,22 @@ class ExecutionReadAdapter:
         )
 
 
+async def _raise_for_read_error(
+    db: AsyncSession, execution_id: UUID, error: str | None, subject: str
+) -> None:
+    """Map an ``ExecutionReadAdapter`` read error to its HTTP response."""
+    if error == "NotFound":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Execution {execution_id} not found." + await run_not_found_suffix(db),
+        )
+    if error == "Forbidden":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"You do not have permission to view {subject}",
+        )
+
+
 # =============================================================================
 # HTTP Endpoints
 # =============================================================================
@@ -608,17 +624,7 @@ async def get_execution_result(
     """Get execution result."""
     repo = ExecutionReadAdapter(ctx.db)
     result, error = await repo.get_execution_result(execution_id, ctx.user)
-
-    if error == "NotFound":
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution {execution_id} not found." + await run_not_found_suffix(ctx.db),
-        )
-    elif error == "Forbidden":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view this execution",
-        )
+    await _raise_for_read_error(ctx.db, execution_id, error, "this execution")
 
     return result
 
@@ -636,17 +642,7 @@ async def get_execution_logs(
     """Get execution logs."""
     repo = ExecutionReadAdapter(ctx.db)
     logs, error = await repo.get_execution_logs(execution_id, ctx.user)
-
-    if error == "NotFound":
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution {execution_id} not found." + await run_not_found_suffix(ctx.db),
-        )
-    elif error == "Forbidden":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view this execution",
-        )
+    await _raise_for_read_error(ctx.db, execution_id, error, "this execution")
 
     return logs or []
 
@@ -663,17 +659,7 @@ async def get_execution_variables(
     """Get execution variables."""
     repo = ExecutionReadAdapter(ctx.db)
     variables, error = await repo.get_execution_variables(execution_id, ctx.user)
-
-    if error == "NotFound":
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution {execution_id} not found." + await run_not_found_suffix(ctx.db),
-        )
-    elif error == "Forbidden":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view execution diagnostics",
-        )
+    await _raise_for_read_error(ctx.db, execution_id, error, "execution diagnostics")
 
     return variables or {}
 
@@ -877,48 +863,3 @@ async def trigger_cleanup(
         running=len(running_executions),
         failed=failed_count,
     )
-
-
-@router.post(
-    "/cleanup/redis-orphans",
-    summary="Cleanup orphaned Redis pending executions",
-    description="Clean up Redis pending executions that are too old",
-)
-async def cleanup_redis_orphans(
-    ctx: Context,
-    minutes: int = Query(10, description="Minutes since creation to consider orphaned"),
-) -> dict:
-    """
-    Clean up orphaned Redis pending executions.
-
-    With Redis-first architecture, pending executions are stored in Redis until
-    the worker picks them up. If the worker fails to pick up an execution within
-    a reasonable time (default 10 minutes), we mark it as failed.
-
-    This endpoint:
-    1. Scans Redis for pending executions older than `minutes`
-    2. Checks if they exist in PostgreSQL (worker should have created record)
-    3. If not in PostgreSQL, creates a FAILED record
-    4. Deletes the Redis pending entry
-    """
-    caller = await load_caller(ctx.db, ctx.user)
-    require_operation(caller, "POST /api/executions/cleanup/redis-orphans", GLOBAL)
-
-    # For now, Redis pending entries have 1 hour TTL and will auto-expire
-    # This endpoint is a placeholder for more sophisticated cleanup
-    # A full implementation would:
-    # 1. SCAN Redis for keys matching bifrost:exec:*:pending
-    # 2. Check each key's created_at timestamp
-    # 3. If too old, create FAILED PostgreSQL record and delete Redis entry
-
-    # For Redis-first architecture, the worker should pick up jobs within seconds
-    # Redis TTL (1 hour) provides automatic cleanup for truly orphaned entries
-    # Manual cleanup via this endpoint is optional
-
-    logger.info(f"Redis orphan cleanup triggered (threshold: {log_safe(minutes)} minutes)")
-
-    return {
-        "message": "Redis pending entries auto-expire via TTL. Use /cleanup/trigger for PostgreSQL cleanup.",
-        "redis_ttl_hours": 1,
-        "threshold_minutes": minutes,
-    }

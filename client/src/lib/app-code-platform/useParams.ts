@@ -32,22 +32,14 @@ const FORBIDDEN_PARAM_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 export function useParams(): Record<string, string> {
 	const params = useRouterParams();
 
-	// Use a null-prototype object so attacker-controlled URL segments cannot
-	// reach Object.prototype via bracket-notation assignment. We also use
-	// Object.defineProperty for the assignment so static analyzers can verify
-	// no prototype pollution sink — bracket-notation `result[key] = value`
-	// confuses CodeQL even though the null-prototype object makes it safe.
-	const result: Record<string, string> = Object.create(null);
-	for (const [key, value] of Object.entries(params)) {
-		if (value === undefined) continue;
-		if (FORBIDDEN_PARAM_KEYS.has(key)) continue;
-		Object.defineProperty(result, key, {
-			value,
-			enumerable: true,
-			writable: true,
-			configurable: true,
-		});
-	}
-
-	return result;
+	// Use a null-prototype object so URL segments cannot reach Object.prototype.
+	return Object.assign(
+		Object.create(null),
+		Object.fromEntries(
+			Object.entries(params).filter(
+				([key, value]) =>
+					value !== undefined && !FORBIDDEN_PARAM_KEYS.has(key),
+			),
+		),
+	);
 }

@@ -41,25 +41,19 @@ describe("SafeHTMLRenderer — rendering", () => {
 		expect(p?.textContent).toBe("hover me");
 	});
 
-	it.each(["reports/summary.html", "page2.html", "../index.html", "#totals"])(
-		"keeps the relative link %s",
-		(href) => {
-			const { container } = renderWithProviders(
-				<SafeHTMLRenderer html={`<a href="${href}">open</a>`} />,
-			);
-			expect(
-				frameDocument(container).querySelector("a")?.getAttribute("href"),
-			).toBe(href);
-		},
-	);
-
-	it("still removes a script link", () => {
+	it.each([
+		["reports/2026/summary.html", "reports/2026/summary.html"],
+		["page1.html", "page1.html"],
+		["../index.html", "../index.html"],
+		["#totals", "#totals"],
+		["https://example.com/a", "https://example.com/a"],
+		["javascript:alert(1)", null],
+		["x-custom:payload", null],
+	])("keeps only safe link targets: %s", (href, expected) => {
 		const { container } = renderWithProviders(
-			<SafeHTMLRenderer html='<a href="javascript:alert(1)">open</a>' />,
+			<SafeHTMLRenderer html={`<a href="${href}">link</a>`} />,
 		);
-		expect(
-			frameDocument(container).querySelector("a")?.hasAttribute("href"),
-		).toBe(false);
+		expect(frameDocument(container).querySelector("a")?.getAttribute("href") ?? null).toBe(expected);
 	});
 
 	it("extracts body content when passed a full HTML document", () => {

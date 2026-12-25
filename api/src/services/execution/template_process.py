@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import importlib
 import json
 import logging
 import multiprocessing
@@ -488,23 +489,26 @@ def _load_workflow_runtime(pipe: Connection) -> dict[str, Any] | None:
     # SDK calls run under execution tracing; rebuilding models/client code in
     # every child adds avoidable latency. Share these common runtime modules,
     # while leaving database and object-storage implementations out entirely.
-    import bifrost.client  # noqa: F401
-    import bifrost.models  # noqa: F401
-    import src.sdk.decorators  # noqa: F401
-    import bifrost.credentials  # noqa: F401
-    import src.models.enums  # noqa: F401
-    import src.sdk.context  # noqa: F401
-    import src.services.execution.engine  # noqa: F401
-    import src.services.execution.worker  # noqa: F401
-    # The child's own run, log and result code, and what the first async request
-    # and host name lookup import. These bring in the Redis client library but
-    # open nothing and start no thread.
-    import concurrent.futures.thread  # noqa: F401
+    # The second group is the child's own run, log and result code, and what the
+    # first async request and host name lookup import. It brings in the Redis
+    # client library but opens nothing and starts no thread.
+    for module in (
+        "bifrost.client",
+        "bifrost.models",
+        "src.sdk.decorators",
+        "bifrost.credentials",
+        "src.models.enums",
+        "src.sdk.context",
+        "src.services.execution.engine",
+        "src.services.execution.worker",
+        "concurrent.futures.thread",
+        "anyio._backends._asyncio",
+        "bifrost._logging",
+        "src.core.cache.data_provider_cache",
+        "src.services.execution.simple_worker",
+    ):
+        importlib.import_module(module)
 
-    import anyio._backends._asyncio  # noqa: F401
-    from bifrost import _logging  # noqa: F401
-    import src.core.cache.data_provider_cache  # noqa: F401
-    from src.services.execution import simple_worker  # noqa: F401
     from bifrost._tls import prepare_context_for_children
 
     # This process is single-threaded and makes no TLS connection. An unusable
