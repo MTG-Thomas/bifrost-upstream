@@ -143,10 +143,12 @@ def _load_authorized_caller(monkeypatch):
             email=user.email,
         )
 
+    # The router first: patching it can import it, and an import after the other
+    # patch would leave the fake in the router for every later test.
+    monkeypatch.setattr("src.routers.tables.load_caller", load_authorized_caller)
     monkeypatch.setattr(
         "src.services.authorization.enforce.load_caller", load_authorized_caller
     )
-    monkeypatch.setattr("src.routers.tables.load_caller", load_authorized_caller)
 
 
 def _ctx(db_session, user, *, org_id=None, solution_id=None):

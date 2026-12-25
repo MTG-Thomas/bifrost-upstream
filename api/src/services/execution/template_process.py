@@ -481,6 +481,11 @@ def _load_workflow_runtime(pipe: Connection) -> dict[str, Any] | None:
     # duration timer even starts. Forked children inherit these modules through
     # copy-on-write, so the pod pays that cost once while workflow code itself
     # remains freshly loaded per execution.
+    # Every module the SDK generator writes imports requests, which costs a run
+    # that uses one about 150 ms. It looks for optional packages, so it goes
+    # before the imports that install the workspace import hook.
+    import requests  # noqa: F401
+
     # SDK calls run under execution tracing; rebuilding models/client code in
     # every child adds avoidable latency. Share these common runtime modules,
     # while leaving database and object-storage implementations out entirely.
@@ -806,6 +811,10 @@ def _run_forked_child(
                 from bifrost.solutions import _install_invocation_socket
 
                 _install_invocation_socket(invocation_socket)
+            if module_code_socket := context.pop("module_code_socket", None):
+                from shared.module_code import install_module_code_socket
+
+                install_module_code_socket(*module_code_socket)
             if context.get("sdk_export"):
                 from src.services.execution.solution_child import run_export
 

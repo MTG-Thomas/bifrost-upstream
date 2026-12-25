@@ -22277,11 +22277,13 @@ export interface components {
              * Format: uuid
              */
             source_id: string;
+            /** Webhook Secret */
+            webhook_secret?: string | null;
             /**
-             * Webhook Secret
-             * Format: password
+             * Repair
+             * @default false
              */
-            webhook_secret: string;
+            repair: boolean;
             /** Organization Id */
             organization_id?: string | null;
         };
@@ -22471,6 +22473,10 @@ export interface components {
         };
         /** GitHubConnections */
         GitHubConnections: {
+            /** Installations */
+            installations?: {
+                [key: string]: components["schemas"]["GitAppInstallation"][] | null;
+            };
             /** Connections */
             connections: components["schemas"]["SolutionGitSource"][];
             /** Access */
@@ -32393,6 +32399,8 @@ export interface components {
         };
         /** SolutionGitSource */
         SolutionGitSource: {
+            /** Installation Slug */
+            installation_slug?: string | null;
             /**
              * Id
              * Format: uuid

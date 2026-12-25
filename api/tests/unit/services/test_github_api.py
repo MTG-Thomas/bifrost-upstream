@@ -72,6 +72,7 @@ class TestGitHubAPIClientRequest:
                 method="GET",
                 url="https://api.github.com/repos/owner/repo/test",
                 headers=client._headers,
+                params=None,
                 json=None,
             )
 
@@ -100,6 +101,7 @@ class TestGitHubAPIClientRequest:
                 method="POST",
                 url="https://api.github.com/repos/owner/repo/git/blobs",
                 headers=client._headers,
+                params=None,
                 json={"content": "test", "encoding": "utf-8"},
             )
 
@@ -383,7 +385,7 @@ class TestListCommits:
             assert result[1].author is None
 
             # Default params - no query string
-            mock_request.assert_called_once_with("GET", "/repos/owner/repo/commits")
+            mock_request.assert_called_once_with("GET", "/repos/owner/repo/commits", params={})
 
     @pytest.mark.asyncio
     async def test_lists_commits_with_branch(self, client):
@@ -410,7 +412,7 @@ class TestListCommits:
             assert len(result) == 1
             assert result[0].commit.message == "Commit on feature branch"
 
-            mock_request.assert_called_once_with("GET", "/repos/owner/repo/commits?sha=feature-branch")
+            mock_request.assert_called_once_with("GET", "/repos/owner/repo/commits", params={"sha": "feature-branch"})
 
     @pytest.mark.asyncio
     async def test_lists_commits_with_pagination(self, client):
@@ -424,7 +426,7 @@ class TestListCommits:
 
             assert result == []
             mock_request.assert_called_once_with(
-                "GET", "/repos/owner/repo/commits?per_page=50&page=2"
+                "GET", "/repos/owner/repo/commits", params={"per_page": 50, "page": 2}
             )
 
     @pytest.mark.asyncio
@@ -439,7 +441,7 @@ class TestListCommits:
 
             assert result == []
             mock_request.assert_called_once_with(
-                "GET", "/repos/owner/repo/commits?sha=main&per_page=100&page=3"
+                "GET", "/repos/owner/repo/commits", params={"sha": "main", "per_page": 100, "page": 3}
             )
 
 
@@ -606,5 +608,5 @@ async def test_checkout_sha_uses_commit_for_annotated_tag_and_repository_default
     assert await client.get_checkout_sha("org/repo", "latest_release", "v1.0+build") == "c"*40
     assert await client.get_checkout_sha("org/repo", "branch", None) == "d"*40
     assert [call.args[1] for call in client._request.await_args_list] == [
-        "/repos/org/repo/commits/tags/v1.0%2Bbuild", "/repos/org/repo", "/repos/org/repo/commits/heads/prod",
+        "/repos/org/repo/commits/tags/v1.0+build", "/repos/org/repo", "/repos/org/repo/commits/heads/prod",
     ]
