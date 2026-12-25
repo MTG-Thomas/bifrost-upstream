@@ -1,0 +1,12 @@
+{
+  "key": "pr:127",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Contributor guidance for this fork only.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/127"
+    ]
+  }
+}
