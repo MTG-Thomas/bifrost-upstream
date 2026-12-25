@@ -406,9 +406,8 @@ def test_watch_handler_respects_root_gitignore_for_subdirectory_watch(tmp_path):
     assert str(real_path) in state.pending_changes
 
 
-def test_watch_handler_dropped_events_do_not_call_post(tmp_path, monkeypatch):
-    """Events under .bifrost/ should produce zero queued work, so a subsequent
-    drain → push pipeline would issue zero REST calls."""
+def test_watch_handler_queues_nothing_for_the_bifrost_directory(tmp_path):
+    """Events under .bifrost/ leave nothing for the push step to send."""
     state = _WatchState(tmp_path)
     handler = _WatchChangeHandler(state)
 
@@ -421,27 +420,6 @@ def test_watch_handler_dropped_events_do_not_call_post(tmp_path, monkeypatch):
     changes, deletes = state.drain()
     assert changes == set()
     assert deletes == set()
-
-    # If a caller naively iterated drained sets and posted per file, no posts
-    # would happen because both sets are empty. This documents the contract.
-    posted: list[tuple[str, dict]] = []
-
-    async def fake_post(url, json=None, **kwargs):  # type: ignore[no-untyped-def]
-        posted.append((url, json or {}))
-
-        class _Resp:
-            status_code = 204
-
-        return _Resp()
-
-    # Iterate as the watch batch would (no asyncio needed since we never await)
-    for _ in changes:
-        # Would have called fake_post; we never get here.
-        pass
-    for _ in deletes:
-        pass
-
-    assert posted == []
 
 
 def test_watch_refuses_in_solution_workspace(tmp_path, capsys):

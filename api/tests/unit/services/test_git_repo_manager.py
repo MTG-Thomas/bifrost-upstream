@@ -362,11 +362,13 @@ class TestCheckout:
             mock_lock.return_value.__aenter__ = AsyncMock()
             mock_lock.return_value.__aexit__ = AsyncMock(return_value=False)
 
-            with pytest.raises(ValueError, match="test error"):
-                async with manager.checkout() as work_dir:
+            async def fail_in_checkout():
+                async with manager.checkout():
                     raise ValueError("test error")
-            # Persistent dir still exists (not deleted on error)
-            assert work_dir == manager.work_dir
+
+            with pytest.raises(ValueError, match="test error"):
+                await fail_in_checkout()
+            assert manager.work_dir.is_dir()
 
     @pytest.mark.asyncio
     async def test_sync_up_not_called_on_sync_down_failure(self, manager):

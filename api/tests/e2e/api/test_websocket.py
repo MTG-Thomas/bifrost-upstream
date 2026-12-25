@@ -487,7 +487,7 @@ class TestWebSocketEdgeCases:
             # Try to send a valid ping to test
             try:
                 await ws.send(json.dumps({"type": "ping"}))
-                msg = await asyncio.wait_for(ws.recv(), timeout=2)
+                await asyncio.wait_for(ws.recv(), timeout=2)
                 # If we get here, server ignored the invalid JSON
                 logger.info("Server gracefully ignored invalid JSON")
             except ConnectionClosedError:

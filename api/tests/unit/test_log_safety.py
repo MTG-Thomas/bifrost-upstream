@@ -246,8 +246,6 @@ def test_custom_max_len():
 
 
 def test_safe_exception_preserves_frames_and_sanitizes_chained_details(caplog):
-    import logging
-
     from src.core.log_safety import log_safe_exception
 
     logger = logging.getLogger(__name__)

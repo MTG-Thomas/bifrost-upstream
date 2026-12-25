@@ -853,7 +853,7 @@ async def test_require_file_policy_denial_emits_audit(monkeypatch, db_session) -
     had no callers; it now fires from the shared helper on every real denial
     (shared.file_access raises transport-neutral FileServiceError; the HTTP
     router maps it to 403)."""
-    import shared.file_access as file_access_module
+    from shared import file_access as file_access_module
     from shared.file_access import FileServiceError
 
     from src.routers import files as files_module

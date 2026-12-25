@@ -139,7 +139,7 @@ class TestProtectedResourceMetadata:
         metadata = json.loads(data)
 
         assert metadata["resource"] == "https://test.example.com/mcp"
-        assert "https://test.example.com" in metadata["authorization_servers"]
+        assert metadata["authorization_servers"] == ["https://test.example.com"]
         assert "mcp:access" in metadata["scopes_supported"]
         assert "header" in metadata["bearer_methods_supported"]
 

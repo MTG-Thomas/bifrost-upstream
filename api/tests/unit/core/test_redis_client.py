@@ -191,7 +191,7 @@ class TestRedisClientSingleton:
         from src.core.redis_client import get_redis_client
 
         # Reset singleton
-        import src.core.redis_client as module
+        from src.core import redis_client as module
         module._redis_client = None
 
         client1 = get_redis_client()
@@ -202,7 +202,7 @@ class TestRedisClientSingleton:
     async def test_close_redis_client(self):
         """Test closing singleton Redis client."""
         from src.core.redis_client import close_redis_client, get_redis_client
-        import src.core.redis_client as module
+        from src.core import redis_client as module
 
         # Reset singleton
         module._redis_client = None

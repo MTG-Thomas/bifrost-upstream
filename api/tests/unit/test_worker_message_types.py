@@ -7,7 +7,7 @@ Validates the summary message handler that delegates to
 """
 import sys
 from types import ModuleType
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -23,7 +23,7 @@ async def test_lazy_summarize_wrapper_forwards_to_real_service(monkeypatch):
     from src.jobs.summarize_worker import summarize_run
 
     run_id = uuid4()
-    session_factory = object()
+    session_factory = MagicMock()
     fake_module = ModuleType("src.services.execution.run_summarizer")
     fake_module.summarize_run = AsyncMock()  # type: ignore[attr-defined]
     monkeypatch.setitem(
@@ -32,7 +32,7 @@ async def test_lazy_summarize_wrapper_forwards_to_real_service(monkeypatch):
         fake_module,
     )
 
-    await summarize_run(run_id, session_factory)  # type: ignore[arg-type]
+    await summarize_run(run_id, session_factory)
 
     fake_module.summarize_run.assert_awaited_once_with(  # type: ignore[attr-defined]
         run_id,

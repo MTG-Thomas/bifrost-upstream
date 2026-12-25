@@ -566,7 +566,7 @@ async def test_spreadsheet_does_not_touch_db_before_render() -> None:
 
 
 def test_service_takes_explicit_actor_never_a_request() -> None:
-    import shared.sdk_artifact_generation as service_module
+    from shared import sdk_artifact_generation as service_module
 
     assert "fastapi" not in service_module.__name__
     for name in (
