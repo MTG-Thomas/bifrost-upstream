@@ -61,6 +61,8 @@ def test_ready_template_keeps_engine_warm_without_database_or_http_server():
         [sys.executable, "-c", probe], capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
+    # Nothing may look for workspace modules here: the template has no resolver.
+    assert "Virtual module resolution failed" not in result.stderr
     observed = json.loads(result.stdout)
     loaded = set(observed["loaded"])
     assert observed["installs"] == [], "Template must reuse the supervisor-installed packages"
@@ -73,11 +75,13 @@ def test_ready_template_keeps_engine_warm_without_database_or_http_server():
         "src.core.cache.data_provider_cache",
         "src.services.execution.requirements_setup_result", "src.services.execution.result_envelope",
         "src.services.execution.simple_worker",
+        # Generated SDK modules import it.
+        "requests",
     }.issubset(loaded)
     # The template forks, so it must stay single-threaded.
     assert observed["tls_prepared"] is True
     assert observed["threads"] == 1
-    forbidden = {"sqlalchemy", "src.models.orm", "src.core.database", "fastapi", "requests"}
+    forbidden = {"sqlalchemy", "src.models.orm", "src.core.database", "fastapi"}
     assert not loaded.intersection(forbidden)
     assert observed["redis_env_present"] is False
     assert observed["redis_alias_present"] is False
