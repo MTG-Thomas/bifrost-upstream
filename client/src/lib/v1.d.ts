@@ -1284,31 +1284,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/auth/oauth/providers": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Oauth Providers
-         * @description Get available OAuth providers.
-         *
-         *     Returns list of configured OAuth providers that can be used for login.
-         *
-         *     Returns:
-         *         List of available OAuth providers with display info
-         */
-        get: operations["get_oauth_providers_auth_oauth_providers_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/auth/oauth/init/{provider}": {
         parameters: {
             query?: never;
@@ -2432,26 +2407,6 @@ export interface paths {
          * @description Clean up stuck executions by marking them as timed out or cancelled
          */
         post: operations["trigger_cleanup_api_executions_cleanup_trigger_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/executions/cleanup/redis-orphans": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Cleanup orphaned Redis pending executions
-         * @description Clean up Redis pending executions that are too old
-         */
-        post: operations["cleanup_redis_orphans_api_executions_cleanup_redis_orphans_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3601,29 +3556,6 @@ export interface paths {
          * @description Generate presigned URLs with per-path allow/deny results.
          */
         post: operations["get_signed_urls_api_files_signed_urls_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/files/pull": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Pull Files
-         * @description Pull manifest files from server that differ from local state.
-         *
-         *     Only returns regenerated .bifrost/*.yaml from DB state.
-         *     Code file reconciliation is handled by git, not by this endpoint.
-         */
-        post: operations["workspace.files.pull"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8554,26 +8486,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/integrations/by-name/{name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get integration by name
-         * @description Get a specific integration by name (Platform admin only)
-         */
-        get: operations["get_integration_by_name_api_integrations_by_name__name__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/integrations/{integration_id}/logo": {
         parameters: {
             query?: never;
@@ -9109,26 +9021,6 @@ export interface paths {
          * @description Download the requesting administrator's completed archive export.
          */
         get: operations["download_run_payloads_api_maintenance_run_retention_export__job_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/maintenance/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get maintenance status
-         * @description Get current workspace maintenance status (Platform admin only)
-         */
-        get: operations["get_maintenance_status_api_maintenance_status_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -13098,26 +12990,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/platform/stuck-history": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get stuck execution history
-         * @description Get aggregated stuck workflow statistics
-         */
-        get: operations["get_stuck_history_api_platform_stuck_history_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/mcp-servers": {
         parameters: {
             query?: never;
@@ -16556,7 +16428,7 @@ export interface components {
             /** Mfa Required For Password */
             mfa_required_for_password: boolean;
             /** Oauth Providers */
-            oauth_providers: components["schemas"]["src__models__contracts__auth__OAuthProviderInfo"][];
+            oauth_providers: components["schemas"]["OAuthProviderInfo"][];
             /**
              * Auto Redirect To Sso
              * @default false
@@ -21683,49 +21555,6 @@ export interface components {
             }[];
         };
         /**
-         * FilePullRequest
-         * @description Request to pull files from server.
-         */
-        FilePullRequest: {
-            /**
-             * Prefix
-             * @description Repo prefix to pull from
-             */
-            prefix: string;
-            /**
-             * Local Hashes
-             * @description Map of path to sha256 hash
-             */
-            local_hashes?: {
-                [key: string]: string;
-            };
-        };
-        /**
-         * FilePullResponse
-         * @description Response for file pull.
-         */
-        FilePullResponse: {
-            /**
-             * Files
-             * @description Map of path to base64-encoded content for changed files
-             */
-            files?: {
-                [key: string]: string;
-            };
-            /**
-             * Deleted
-             * @description Paths that exist locally but not on server
-             */
-            deleted?: string[];
-            /**
-             * Manifest Files
-             * @description Regenerated .bifrost/*.yaml
-             */
-            manifest_files?: {
-                [key: string]: string;
-            };
-        };
-        /**
          * FileReadRequest
          * @description Request to read a file.
          */
@@ -26631,23 +26460,6 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
-        /**
-         * MaintenanceStatus
-         * @description Current maintenance status of the workspace.
-         */
-        MaintenanceStatus: {
-            /**
-             * Total Files
-             * @description Total number of files in workspace
-             * @default 0
-             */
-            total_files: number;
-            /**
-             * Last Reindex
-             * @description Timestamp of last reindex operation
-             */
-            last_reindex?: string | null;
-        };
         /** MappedRole */
         MappedRole: {
             /**
@@ -27709,14 +27521,6 @@ export interface components {
              * @description OIDC display name for login button
              */
             display_name?: string | null;
-        };
-        /**
-         * OAuthProvidersResponse
-         * @description Available OAuth providers.
-         */
-        OAuthProvidersResponse: {
-            /** Providers */
-            providers: components["schemas"]["src__routers__oauth_sso__OAuthProviderInfo"][];
         };
         /**
          * OAuthTokenResponse
@@ -33992,33 +33796,6 @@ export interface components {
             count: number;
         };
         /**
-         * StuckHistoryResponse
-         * @description Response for stuck history endpoint.
-         */
-        StuckHistoryResponse: {
-            /** Hours */
-            hours: number;
-            /** Workflows */
-            workflows: components["schemas"]["StuckWorkflowStats"][];
-        };
-        /**
-         * StuckWorkflowStats
-         * @description Aggregated stuck execution statistics for a workflow.
-         */
-        StuckWorkflowStats: {
-            /** Workflow Id */
-            workflow_id: string;
-            /** Workflow Name */
-            workflow_name: string;
-            /** Stuck Count */
-            stuck_count: number;
-            /**
-             * Last Stuck At
-             * Format: date-time
-             */
-            last_stuck_at: string;
-        };
-        /**
          * SubagentActivity
          * @description Recorded outcome of a child AgentRun created by Chat.
          */
@@ -37207,7 +36984,7 @@ export interface components {
          * OAuthProviderInfo
          * @description OAuth provider information for login page
          */
-        src__models__contracts__auth__OAuthProviderInfo: {
+        OAuthProviderInfo: {
             /** Name */
             name: string;
             /** Display Name */
@@ -37380,18 +37157,6 @@ export interface components {
             code: string;
             /** State */
             state: string;
-        };
-        /**
-         * OAuthProviderInfo
-         * @description OAuth provider information.
-         */
-        src__routers__oauth_sso__OAuthProviderInfo: {
-            /** Name */
-            name: string;
-            /** Display Name */
-            display_name: string;
-            /** Icon */
-            icon?: string | null;
         };
     };
     responses: never;
@@ -38903,26 +38668,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_oauth_providers_auth_oauth_providers_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OAuthProvidersResponse"];
                 };
             };
         };
@@ -41278,40 +41023,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CleanupTriggeredResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    cleanup_redis_orphans_api_executions_cleanup_redis_orphans_post: {
-        parameters: {
-            query?: {
-                /** @description Minutes since creation to consider orphaned */
-                minutes?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
                 };
             };
             /** @description Validation Error */
@@ -43733,39 +43444,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignedUrlBatchResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "workspace.files.pull": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FilePullRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FilePullResponse"];
                 };
             };
             /** @description Validation Error */
@@ -52534,37 +52212,6 @@ export interface operations {
             };
         };
     };
-    get_integration_by_name_api_integrations_by_name__name__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IntegrationResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     get_integration_logo_api_integrations__integration_id__logo_get: {
         parameters: {
             query?: never;
@@ -53784,26 +53431,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_maintenance_status_api_maintenance_status_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MaintenanceStatus"];
                 };
             };
         };
@@ -61472,38 +61099,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueueStatusResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_stuck_history_api_platform_stuck_history_get: {
-        parameters: {
-            query?: {
-                /** @description Time window in hours */
-                hours?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StuckHistoryResponse"];
                 };
             };
             /** @description Validation Error */
