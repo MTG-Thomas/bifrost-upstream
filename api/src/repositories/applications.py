@@ -727,7 +727,6 @@ export default function RootLayout() {
     async def export_application(
         self,
         application: Application,
-        version_id: UUID | None = None,  # noqa: ARG002 - kept for API compat
     ) -> dict:
         """
         Export application data for API response or GitHub sync.
