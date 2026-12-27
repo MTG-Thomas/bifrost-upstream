@@ -12022,7 +12022,7 @@
     "cli": 217,
     "manifest": 16,
     "mcp": 111,
-    "rest": 849,
+    "rest": 847,
     "sdk": 22
   },
   "schema_version": 1,
@@ -14399,20 +14399,6 @@
         "method": "GET",
         "operation_id": "",
         "path": "/api/cli/download/bifrost-cli.tar.gz",
-        "reason": "REST operation has not entered the canonical operation catalog yet.",
-        "status": "missing_surface"
-      },
-      {
-        "method": "GET",
-        "operation_id": "",
-        "path": "/api/decorator-properties",
-        "reason": "REST operation has not entered the canonical operation catalog yet.",
-        "status": "missing_surface"
-      },
-      {
-        "method": "PUT",
-        "operation_id": "",
-        "path": "/api/decorator-properties",
         "reason": "REST operation has not entered the canonical operation catalog yet.",
         "status": "missing_surface"
       },
