@@ -1,0 +1,12 @@
+{
+  "key": "pr:132",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Fork maintenance: merges upstream main and resolves a client dependency conflict.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/132"
+    ]
+  }
+}
