@@ -1,0 +1,12 @@
+{
+  "key": "pr:83",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Internal cleanup of unused sign-in code. No user-visible change.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/83"
+    ]
+  }
+}
