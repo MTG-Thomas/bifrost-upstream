@@ -171,6 +171,8 @@ def _agent_to_public(agent: Agent) -> AgentPublic:
         delegated_agent_ids=[str(a.id) for a in agent.delegated_agents],
         role_ids=[str(r.id) for r in agent.roles],
         knowledge_sources=agent.knowledge_sources or [],
+        knowledge_write_destinations=agent.knowledge_write_destinations or [],
+        allow_knowledge_namespace_creation=agent.allow_knowledge_namespace_creation,
         system_tools=[t for t in (agent.system_tools or []) if t in valid_system_tool_ids],
         mcp_connection_ids=sorted(str(c.id) for c in (agent.mcp_connections or [])),
         llm_profile_id=agent.llm_profile_id,
@@ -391,6 +393,8 @@ async def create_agent(
         owner_user_id=owner_user_id,
         is_active=True,
         knowledge_sources=agent_data.knowledge_sources or [],
+        knowledge_write_destinations=agent_data.knowledge_write_destinations or [],
+        allow_knowledge_namespace_creation=agent_data.allow_knowledge_namespace_creation,
         system_tools=agent_data.system_tools or [],
         llm_profile_id=agent_data.llm_profile_id,
         llm_max_tokens=agent_data.llm_max_tokens,
@@ -667,6 +671,10 @@ async def update_agent(
         agent.is_active = agent_data.is_active
     if agent_data.knowledge_sources is not None:
         agent.knowledge_sources = agent_data.knowledge_sources
+    if agent_data.knowledge_write_destinations is not None:
+        agent.knowledge_write_destinations = agent_data.knowledge_write_destinations
+    if agent_data.allow_knowledge_namespace_creation is not None:
+        agent.allow_knowledge_namespace_creation = agent_data.allow_knowledge_namespace_creation
     if agent_data.system_tools is not None:
         agent.system_tools = agent_data.system_tools
     if "llm_profile_id" in agent_data.model_fields_set:
@@ -893,61 +901,6 @@ async def get_agent_stats_endpoint(
         caller,
         window_days=window_days,
     )
-
-
-@router.get("/{agent_id}/tools")
-async def get_agent_tools(
-    agent_id: UUID,
-    db: DbSession,
-    user: CurrentActiveUser,
-) -> list[dict]:
-    """Get tools assigned to an agent."""
-    agent = await _visible_agent(db, user, agent_id)
-
-    return [
-        {
-            "id": str(t.id),
-            "name": t.name,
-            "description": t.tool_description or t.description,
-            "category": t.category,
-        }
-        for t in agent.tools
-    ]
-
-
-# =============================================================================
-# Delegation Assignment Endpoints
-# =============================================================================
-
-
-@router.get("/{agent_id}/delegations")
-async def get_agent_delegations(
-    agent_id: UUID,
-    db: DbSession,
-    user: CurrentActiveUser,
-) -> list[AgentSummary]:
-    """Get agents this agent can delegate to."""
-    caller = await load_caller(db, user)
-    agent = await _visible_agent(db, user, agent_id)
-
-    # The parent agent being accessible doesn't make every delegate
-    # accessible — a delegate can be private, role_based, or another org's.
-    # Re-check each one individually rather than trusting the raw
-    # relationship (which carries no access filter of its own).
-    summaries = []
-    for a in agent.delegated_agents:
-        if not await can_read_agent(db, caller, a):
-            continue
-        s = AgentSummary.model_validate(a)
-        s.logo = None
-        s.logo_url = _agent_logo_url(a)
-        s.logo_version = (
-            a.logo_thumbnail_version
-            if is_logo_thumbnail_version(a.logo_thumbnail_version)
-            else None
-        )
-        summaries.append(s)
-    return summaries
 
 
 @router.post("/{agent_id}/logo")
