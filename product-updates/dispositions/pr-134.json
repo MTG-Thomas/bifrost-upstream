@@ -1,0 +1,12 @@
+{
+  "key": "pr:134",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Fork maintenance: merges upstream main into the fork. Upstream records its own product updates.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/134"
+    ]
+  }
+}
