@@ -3,7 +3,7 @@
 # Multi-stage build for efficient image size
 
 # Use the same supported Node runtime for every App build surface.
-FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS node-toolchain
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node-toolchain
 
 # =============================================================================
 # Stage 1: Builder
@@ -63,6 +63,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY --from=builder /usr/local/lib/python3.15/site-packages /usr/local/lib/python3.15/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 RUN mv /usr/local/bin/uvicorn /usr/local/bin/uvicorn-real
+
+RUN chmod 0111 /usr/bin/test /usr/bin/sleep \
+    && install -o root -g root -m 0111 /usr/local/bin/python3.15 /usr/local/bin/bifrost-health-python
 
 # Keep OpenSSL's system/private CA selection. Exclude only retired distro
 # roots, including their hashed-directory entries, and persist those exclusions.

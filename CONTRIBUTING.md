@@ -1,6 +1,6 @@
 # Contributing to Bifrost
 
-Thanks for contributing. This doc is the friendly front door — it covers the *spirit* of how we work. The mechanical rules live in [`CLAUDE.md`](./CLAUDE.md) (which both humans and LLMs read), and the reviewer-side checks live in [`.claude/skills/reviewing-prs/`](./.claude/skills/reviewing-prs/).
+See [CLAUDE.md](./CLAUDE.md) for development instructions and the review requirements below before submitting a change.
 
 ## Contribution Scope
 
@@ -27,7 +27,7 @@ A designated maintainer agent may select an existing submission for bounded main
 
 A designated maintainer agent may also select, edit and merge bounded housekeeping in an existing submission without a separate invitation or defect report. Identify the maintenance benefit, such as removing unreachable code or keeping one implementation of duplicated logic. Trace callers, dynamic registration, serialized data, external SDK and CLI use, and deployment consumers as applicable. Verify equivalent behavior with focused tests and preserve coverage of live paths. Review each batch independently and record the evidence. Narrow or repair changes that mix cleanup with behavior changes. Uncertain compatibility requires review before removal. This discretion does not invite automated sweeps or speculative rewrites.
 
-Prioritize verified security repairs immediately through the private security process. For performance work, identify the affected workload or existing regression and measure before and after under representative conditions. Run relevant performance tests for repairs that could affect throughput, latency, or resource use. Preserve supported contracts and upgrade paths. A durable compatible fix may proceed. Discuss breaking changes, new features, and UI or interaction design decisions with a maintainer before implementation. Restoring established behavior without a design change is routine maintenance.
+Prioritize verified security repairs immediately through the [private review and protected delivery process](SECURITY.md#delivering-a-verified-patch). Its limited delegation applies only to independently reviewed fixes cleared for public delivery. For performance work, identify the affected workload or existing regression and measure before and after under representative conditions. Run relevant performance tests for repairs that could affect throughput, latency, or resource use. Preserve supported contracts and upgrade paths. A durable compatible fix may proceed. Discuss breaking changes, new features, and UI or interaction design decisions with a maintainer before implementation. Restoring established behavior without a design change is routine maintenance.
 
 ## Before you open a PR
 
@@ -51,7 +51,7 @@ All work ships with tests. The full matrix of what goes where lives in [`CLAUDE.
 
 ## Sensitive paths
 
-Some areas of the codebase need a higher bar — auth, execution engine, multi-tenancy filters, migrations, secrets, manifest round-trip, audit logging. The canonical list (with rationale and reviewer focus areas) is [`.claude/skills/reviewing-prs/sensitive-paths.md`](./.claude/skills/reviewing-prs/sensitive-paths.md).
+Some areas of the codebase need a higher bar — auth, execution engine, multi-tenancy filters, migrations, secrets, manifest round-trip, audit logging.
 
 If your change touches any of those, expect:
 - An independent, focused review of the affected boundaries regardless of PR size. A designated maintainer agent can perform this review. Required GitHub approvals and explicit holds still apply.

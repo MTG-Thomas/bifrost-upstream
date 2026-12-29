@@ -6,10 +6,16 @@ Keep the shared instructions in `AGENTS.md` and `CLAUDE.md` byte-identical. Upda
 
 ## Contribution Eligibility
 
-Before creating or proposing an issue, PR, or public reply, read CONTRIBUTING.md's Contribution Scope and, for security or hardening, SECURITY.md. Record the eligible basis and concrete evidence: actual use, an explicit maintainer request, or a verified security finding. Keep unsolicited non-security audit discoveries private even if reproducible or accompanied by a patch. Obtain deliberate review before publication. A maintainer may delegate that review and publication for routine, bounded work. New contributions outside the delegated scope require maintainer review. Existing scoped instructions and grants still govern authorized work; eligibility is not implementation or merge authority.
+Read [Contribution Scope](CONTRIBUTING.md#contribution-scope) before proposing an issue, PR or reply. Record actual use, a maintainer request or a verified finding. Keep unsolicited non-security audit discoveries private pending deliberate maintainer selection. A passing assessment alone grants no authority.
 
-When acting under delegated maintainer authority, follow CONTRIBUTING.md to select existing, independently verified maintenance submissions and carry them through repair, focused tests, required reviews, merge and verification. You may select bounded housekeeping without a defect report or separate invitation. Verify reachability and external compatibility, retain coverage of active paths and test equivalent behavior under CONTRIBUTING.md. Record evidence for the decision. Prioritize verified security repairs privately. Measure performance risks on representative workloads. Reserve new features, UI decisions and breaking changes for maintainer discussion. Preserve explicit holds and all required GitHub checks and approvals.
+## Completing delegated work
 
+Determine the assignment once from trusted instructions. A review ends with findings. With delegated delivery, select verified repairs and bounded housekeeping under CONTRIBUTING.md and carry them through merge. Preserve ownership and credit. Discuss new features, product or UI decisions and unavoidable breaking changes. Prioritize verified security fixes of every severity under [SECURITY.md](SECURITY.md).
+
+- Verify callers, contracts and compatibility. Test equivalent behavior for cleanup. Measure performance risks before and after on a representative workload.
+- On failure, diagnose, repair and rerun. Prefer a durable compatible alternative. Wait for local commands and verify standalone runs against the right commit. For pending PR checks or reviews, use the native PR watch and resume on its event.
+- Apply each restriction to the action it blocks. A publication hold still permits private preparation and verification. Recheck previous objections against current evidence. Complete independent work before reporting a specific unresolved gate and the smallest decision needed.
+- Compare GitHub with the requested outcome before stopping. If an authorized step remains, do it. Preserve explicit holds, confidentiality, required reviews and branch protections. Distinguish staged, merged and released outcomes.
 
 ## Worktree rule (CRITICAL)
 
