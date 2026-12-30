@@ -1,0 +1,12 @@
+{
+  "key": "pr:138",
+  "classification": "omit",
+  "entry_ids": [],
+  "reason": "Fork maintenance: removes a fork-only sync job. No customer-facing change.",
+  "review": {
+    "status": "approved",
+    "evidence": [
+      "https://github.com/MTG-Thomas/bifrost-upstream/pull/138"
+    ]
+  }
+}
